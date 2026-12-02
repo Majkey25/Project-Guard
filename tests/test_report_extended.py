@@ -11,6 +11,7 @@ from github_audit.models import (
     BrowserProjectFinding,
     BrowserScanResult,
     DiscoveryResult,
+    ItemType,
     ProjectFieldDefinition,
 )
 from github_audit.report import (
@@ -44,10 +45,10 @@ def _discovery() -> DiscoveryResult:
     )
 
 
-def _finding(number: int = 1, item_type: str = "issue") -> AuditFinding:
+def _finding(number: int = 1, item_type: ItemType = "issue") -> AuditFinding:
     return AuditFinding(
         repository="OKsystem/repo",
-        item_type=item_type,  # type: ignore[arg-type]
+        item_type=item_type,
         number=number,
         title=f"Issue {number}",
         url=f"https://github.com/OKsystem/repo/issues/{number}",

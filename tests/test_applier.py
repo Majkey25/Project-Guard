@@ -23,7 +23,7 @@ from github_audit.applier import (
     describe_pending_write,
 )
 from github_audit.config import Settings
-from github_audit.github_client import GitHubError
+from github_audit.github_client import GitHubClient, GitHubError
 from github_audit.models import (
     ApplyChange,
     ApplyPlan,
@@ -384,10 +384,11 @@ def test_describe_changes_formats_correctly() -> None:
 
 
 def test_apply_plan_dry_run_no_writes() -> None:
+    client = MagicMock(spec=GitHubClient)
     change = _change()
     plan = ApplyPlan(changes=[change], skipped=["something"])
     result = apply_plan(
-        None,  # type: ignore[arg-type]
+        client,
         plan,
         project_id="proj-1",
         fields=_fields(),
@@ -397,12 +398,14 @@ def test_apply_plan_dry_run_no_writes() -> None:
     assert result.dry_run is True
     assert result.applied == []
     assert any("org/repo#1" in s for s in result.skipped)
+    assert not client.mock_calls
 
 
 def test_apply_plan_dry_run_true_even_if_allow_write() -> None:
+    client = MagicMock(spec=GitHubClient)
     plan = ApplyPlan(changes=[_change()])
     result = apply_plan(
-        None,  # type: ignore[arg-type]
+        client,
         plan,
         project_id="proj-1",
         fields=_fields(),
@@ -411,6 +414,7 @@ def test_apply_plan_dry_run_true_even_if_allow_write() -> None:
     )
     assert result.dry_run is True
     assert result.applied == []
+    assert not client.mock_calls
 
 
 def test_add_comment_sends_graphql_mutation() -> None:

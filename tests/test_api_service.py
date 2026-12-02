@@ -55,14 +55,14 @@ def _settings(*, auto_apply: bool = True) -> Settings:
     )
 
 
-def _change(field_name: str = "Estimate", value: object = 3) -> ApplyChange:
+def _change(field_name: str = "Estimate", value: str | int | float = 3) -> ApplyChange:
     return ApplyChange(
         repository="org/repo",
         item_type="issue",
         number=1,
         project_item_id="item-1",
         field_name=field_name,
-        value=value,  # type: ignore[arg-type]
+        value=value,
     )
 
 
