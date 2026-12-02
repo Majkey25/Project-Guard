@@ -3,6 +3,9 @@ from __future__ import annotations
 from typing import Literal
 
 import pytest
+from pydantic_ai import RunContext
+from pydantic_ai.models.test import TestModel as OfflineModel
+from pydantic_ai.usage import RunUsage
 
 from github_audit.llm_evaluator import (
     ProjectAgentDeps,
@@ -86,9 +89,8 @@ def _fields() -> list[ProjectFieldDefinition]:
     ]
 
 
-class _Ctx:
-    def __init__(self, deps: ProjectAgentDeps) -> None:
-        self.deps = deps
+def _context(deps: ProjectAgentDeps) -> RunContext[ProjectAgentDeps]:
+    return RunContext(deps=deps, model=OfflineModel(), usage=RunUsage())
 
 
 def test_pydantic_ai_import_paths_exist() -> None:
@@ -114,7 +116,7 @@ def test_build_prompt_contains_missing_fields() -> None:
 
 def test_read_selected_item_includes_body_and_field_options() -> None:
     deps = ProjectAgentDeps(finding=_finding(), project_id="PVT_1", fields=_fields())
-    text = read_selected_item(_Ctx(deps))  # type: ignore[arg-type]
+    text = read_selected_item(_context(deps))
     assert "Full body text" in text
     assert "Needs sizing." in text
     assert "Priority" in text
@@ -127,7 +129,7 @@ def _pending(deps: ProjectAgentDeps, cls: type) -> object:
 
 def test_prepare_project_field_update_queues_generic_field() -> None:
     deps = ProjectAgentDeps(finding=_finding(), project_id="PVT_1", fields=_fields())
-    result = prepare_project_field_update(_Ctx(deps), "priority", "P1")  # type: ignore[arg-type]
+    result = prepare_project_field_update(_context(deps), "priority", "P1")
     assert "Queued" in result
     plan = _pending(deps, ApplyPlan)
     assert isinstance(plan, ApplyPlan)
@@ -139,7 +141,7 @@ def test_prepare_project_field_update_shows_before_after() -> None:
     finding = _finding()
     finding.current_project_fields = {"Priority": "P2"}
     deps = ProjectAgentDeps(finding=finding, project_id="PVT_1", fields=_fields())
-    result = prepare_project_field_update(_Ctx(deps), "priority", "P1")  # type: ignore[arg-type]
+    result = prepare_project_field_update(_context(deps), "priority", "P1")
     assert "'P2' -> P1" in result
 
 
@@ -149,8 +151,8 @@ def test_prepare_project_field_update_merges_across_calls() -> None:
         ProjectFieldDefinition(id="f-2", name="Status", data_type="TEXT", kind="field"),
     ]
     deps = ProjectAgentDeps(finding=_finding(), project_id="PVT_1", fields=fields)
-    prepare_project_field_update(_Ctx(deps), "priority", "P1")  # type: ignore[arg-type]
-    prepare_project_field_update(_Ctx(deps), "status", "In Progress")  # type: ignore[arg-type]
+    prepare_project_field_update(_context(deps), "priority", "P1")
+    prepare_project_field_update(_context(deps), "status", "In Progress")
     plan = _pending(deps, ApplyPlan)
     assert isinstance(plan, ApplyPlan)
     assert {c.field_name for c in plan.changes} == {"Priority", "Status"}
@@ -158,7 +160,7 @@ def test_prepare_project_field_update_merges_across_calls() -> None:
 
 def test_prepare_issue_comment_queues_comment() -> None:
     deps = ProjectAgentDeps(finding=_finding(), project_id="PVT_1", fields=_fields())
-    result = prepare_issue_comment(_Ctx(deps), " Looks good. ")  # type: ignore[arg-type]
+    result = prepare_issue_comment(_context(deps), " Looks good. ")
     assert "Queued" in result
     plan = _pending(deps, IssueCommentPlan)
     assert isinstance(plan, IssueCommentPlan)
@@ -167,8 +169,8 @@ def test_prepare_issue_comment_queues_comment() -> None:
 
 def test_prepare_issue_edit_queues_title_and_body_separately() -> None:
     deps = ProjectAgentDeps(finding=_finding(), project_id="PVT_1", fields=_fields())
-    prepare_issue_edit(_Ctx(deps), title="New title")  # type: ignore[arg-type]
-    prepare_issue_edit(_Ctx(deps), body="New body")  # type: ignore[arg-type]
+    prepare_issue_edit(_context(deps), title="New title")
+    prepare_issue_edit(_context(deps), body="New body")
     plan = _pending(deps, IssueEditPlan)
     assert isinstance(plan, IssueEditPlan)
     assert plan.title == "New title"
@@ -177,7 +179,7 @@ def test_prepare_issue_edit_queues_title_and_body_separately() -> None:
 
 def test_prepare_issue_edit_rejects_blank_title() -> None:
     deps = ProjectAgentDeps(finding=_finding(), project_id="PVT_1", fields=_fields())
-    result = prepare_issue_edit(_Ctx(deps), title="   ")  # type: ignore[arg-type]
+    result = prepare_issue_edit(_context(deps), title="   ")
     assert "blank" in result
     assert _pending(deps, IssueEditPlan) is None
 
@@ -189,7 +191,7 @@ def test_prepare_label_update_resolves_and_reports_unknown() -> None:
         fields=_fields(),
         labels={"bug": "L_1", "docs": "L_2"},
     )
-    result = prepare_label_update(_Ctx(deps), add=["Bug", "nonexistent"])  # type: ignore[arg-type]
+    result = prepare_label_update(_context(deps), add=["Bug", "nonexistent"])
     plan = _pending(deps, LabelUpdatePlan)
     assert isinstance(plan, LabelUpdatePlan)
     assert plan.add_label_ids == {"bug": "L_1"}
@@ -200,8 +202,8 @@ def test_prepare_label_update_add_then_remove_same_label_is_move() -> None:
     deps = ProjectAgentDeps(
         finding=_finding(), project_id="PVT_1", fields=_fields(), labels={"bug": "L_1"}
     )
-    prepare_label_update(_Ctx(deps), add=["bug"])  # type: ignore[arg-type]
-    prepare_label_update(_Ctx(deps), remove=["bug"])  # type: ignore[arg-type]
+    prepare_label_update(_context(deps), add=["bug"])
+    prepare_label_update(_context(deps), remove=["bug"])
     plan = _pending(deps, LabelUpdatePlan)
     assert isinstance(plan, LabelUpdatePlan)
     assert plan.add_label_ids == {}
@@ -215,7 +217,7 @@ def test_prepare_assignee_update_queues_add_and_remove() -> None:
         fields=_fields(),
         assignable_users={"alice": "U_1", "bob": "U_2"},
     )
-    prepare_assignee_update(_Ctx(deps), add=["bob"], remove=["alice"])  # type: ignore[arg-type]
+    prepare_assignee_update(_context(deps), add=["bob"], remove=["alice"])
     plan = _pending(deps, AssigneeUpdatePlan)
     assert isinstance(plan, AssigneeUpdatePlan)
     assert plan.add_user_ids == {"bob": "U_2"}
@@ -224,7 +226,7 @@ def test_prepare_assignee_update_queues_add_and_remove() -> None:
 
 def test_prepare_state_update_close_issue_with_reason() -> None:
     deps = ProjectAgentDeps(finding=_finding(), project_id="PVT_1", fields=_fields())
-    prepare_state_update(_Ctx(deps), "close", "COMPLETED")  # type: ignore[arg-type]
+    prepare_state_update(_context(deps), "close", "COMPLETED")
     plan = _pending(deps, StateUpdatePlan)
     assert isinstance(plan, StateUpdatePlan)
     assert plan.action == "close"
@@ -235,7 +237,7 @@ def test_prepare_state_update_drops_reason_for_pull_request() -> None:
     deps = ProjectAgentDeps(
         finding=_finding(item_type="pull_request"), project_id="PVT_1", fields=_fields()
     )
-    result = prepare_state_update(_Ctx(deps), "close", "COMPLETED")  # type: ignore[arg-type]
+    result = prepare_state_update(_context(deps), "close", "COMPLETED")
     plan = _pending(deps, StateUpdatePlan)
     assert isinstance(plan, StateUpdatePlan)
     assert plan.reason is None
@@ -246,7 +248,7 @@ def test_prepare_milestone_update_resolves_title() -> None:
     deps = ProjectAgentDeps(
         finding=_finding(), project_id="PVT_1", fields=_fields(), milestones={"v1": "M_1"}
     )
-    prepare_milestone_update(_Ctx(deps), "v1")  # type: ignore[arg-type]
+    prepare_milestone_update(_context(deps), "v1")
     plan = _pending(deps, MilestoneUpdatePlan)
     assert isinstance(plan, MilestoneUpdatePlan)
     assert plan.milestone_id == "M_1"
@@ -257,7 +259,7 @@ def test_prepare_milestone_update_clears_when_none() -> None:
     deps = ProjectAgentDeps(
         finding=_finding(), project_id="PVT_1", fields=_fields(), milestones={"v1": "M_1"}
     )
-    prepare_milestone_update(_Ctx(deps))  # type: ignore[arg-type]
+    prepare_milestone_update(_context(deps))
     plan = _pending(deps, MilestoneUpdatePlan)
     assert isinstance(plan, MilestoneUpdatePlan)
     assert plan.milestone_id is None
@@ -265,7 +267,7 @@ def test_prepare_milestone_update_clears_when_none() -> None:
 
 def test_prepare_milestone_update_unknown_title_not_queued() -> None:
     deps = ProjectAgentDeps(finding=_finding(), project_id="PVT_1", fields=_fields(), milestones={})
-    result = prepare_milestone_update(_Ctx(deps), "ghost")  # type: ignore[arg-type]
+    result = prepare_milestone_update(_context(deps), "ghost")
     assert "not found" in result
     assert _pending(deps, MilestoneUpdatePlan) is None
 
@@ -274,7 +276,7 @@ def test_prepare_pr_merge_rejects_issue() -> None:
     deps = ProjectAgentDeps(
         finding=_finding(item_type="issue"), project_id="PVT_1", fields=_fields()
     )
-    result = prepare_pr_merge(_Ctx(deps), "SQUASH")  # type: ignore[arg-type]
+    result = prepare_pr_merge(_context(deps), "SQUASH")
     assert "not a pull request" in result
     assert _pending(deps, PullRequestMergePlan) is None
 
@@ -283,7 +285,7 @@ def test_prepare_pr_merge_queues_for_pull_request() -> None:
     finding = _finding(item_type="pull_request")
     finding.head_oid = "a" * 40
     deps = ProjectAgentDeps(finding=finding, project_id="PVT_1", fields=_fields())
-    result = prepare_pr_merge(_Ctx(deps), "SQUASH")  # type: ignore[arg-type]
+    result = prepare_pr_merge(_context(deps), "SQUASH")
     plan = _pending(deps, PullRequestMergePlan)
     assert isinstance(plan, PullRequestMergePlan)
     assert plan.merge_method == "SQUASH"
@@ -296,7 +298,7 @@ def test_prepare_pr_merge_requires_a_reviewed_head() -> None:
     deps = ProjectAgentDeps(
         finding=_finding(item_type="pull_request"), project_id="PVT_1", fields=_fields()
     )
-    assert "head commit is missing" in prepare_pr_merge(_Ctx(deps), "MERGE")  # type: ignore[arg-type]
+    assert "head commit is missing" in prepare_pr_merge(_context(deps), "MERGE")
     assert not deps.pending_writes
 
 
@@ -304,7 +306,7 @@ def test_prepare_reviewer_request_rejects_issue() -> None:
     deps = ProjectAgentDeps(
         finding=_finding(item_type="issue"), project_id="PVT_1", fields=_fields()
     )
-    result = prepare_reviewer_request(_Ctx(deps), ["alice"])  # type: ignore[arg-type]
+    result = prepare_reviewer_request(_context(deps), ["alice"])
     assert "not a pull request" in result
 
 
@@ -315,7 +317,7 @@ def test_prepare_reviewer_request_queues_resolved_logins() -> None:
         fields=_fields(),
         assignable_users={"alice": "U_1"},
     )
-    prepare_reviewer_request(_Ctx(deps), ["alice"])  # type: ignore[arg-type]
+    prepare_reviewer_request(_context(deps), ["alice"])
     plan = _pending(deps, ReviewerRequestPlan)
     assert isinstance(plan, ReviewerRequestPlan)
     assert plan.user_ids == {"alice": "U_1"}
@@ -333,7 +335,7 @@ def test_read_selected_item_lists_labels_milestone_and_available_options() -> No
         milestones={"v1": "M_1"},
         assignable_users={"alice": "U_1"},
     )
-    text = read_selected_item(_Ctx(deps))  # type: ignore[arg-type]
+    text = read_selected_item(_context(deps))
     assert "Labels: bug" in text
     assert "Milestone: v1" in text
     assert "Available labels: bug, docs" in text

@@ -131,7 +131,7 @@ class GitHubClient:
             if not isinstance(graph_data, dict):
                 msg = "GitHub GraphQL response missing data"
                 raise GitHubError(msg)
-            return cast(JsonObject, graph_data)
+            return graph_data
         msg = "GitHub GraphQL request was not sent"
         raise GitHubError(msg)
 

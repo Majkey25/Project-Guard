@@ -781,12 +781,14 @@ def _find_write[T](pending_writes: list[PendingWrite], cls: type[T]) -> T | None
     return None
 
 
-def _replace_write[T](pending_writes: list[PendingWrite], cls: type[T], new: T) -> None:
+def _replace_write[T: PendingWrite](
+    pending_writes: list[PendingWrite], cls: type[T], new: T
+) -> None:
     for index, write in enumerate(pending_writes):
         if isinstance(write, cls):
-            pending_writes[index] = new  # type: ignore[assignment]
+            pending_writes[index] = new
             return
-    pending_writes.append(new)  # type: ignore[arg-type]
+    pending_writes.append(new)
 
 
 def _resolve_names(names: list[str], mapping: dict[str, str]) -> tuple[dict[str, str], list[str]]:

@@ -358,6 +358,7 @@ Before cutting a release, run:
 uv run ruff check .
 uv run ruff format --check .
 uv run pyright
+uv run --locked ty check
 uv run pytest
 ```
 
@@ -369,6 +370,7 @@ Then create a GitHub release from a validated commit and tag it with the package
 uv run ruff check .
 uv run ruff format --check .
 uv run pyright
+uv run --locked ty check
 uv run pytest
 ```
 

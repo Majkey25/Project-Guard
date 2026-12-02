@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 from github_audit.cli import merge_audits
-from github_audit.models import AuditFinding, AuditResult, GitHubComment, ProjectItem
+from github_audit.models import (
+    AuditFinding,
+    AuditResult,
+    GitHubComment,
+    ProjectContentType,
+    ProjectItem,
+)
 from github_audit.scanner import content_from_project_item
 
 
 def _item(
     *,
     content_id: str | None = "issue-1",
-    content_type: str = "issue",
+    content_type: ProjectContentType = "issue",
     repository: str | None = "org/repo",
     number: int | None = 1,
     url: str | None = "https://github.com/org/repo/issues/1",
@@ -16,7 +22,7 @@ def _item(
     return ProjectItem(
         id="pv-item-1",
         content_id=content_id,
-        content_type=content_type,  # type: ignore[arg-type]
+        content_type=content_type,
         repository=repository,
         number=number,
         title="Title",

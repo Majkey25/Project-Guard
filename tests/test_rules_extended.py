@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from github_audit.config import Settings
-from github_audit.models import GitHubIssue, GitHubPullRequest, ProjectItem
+from github_audit.models import GitHubIssue, GitHubPullRequest, ProjectContentType, ProjectItem
 from github_audit.rules import development_status, evaluate_item, has_development_link
 
 
@@ -51,12 +51,12 @@ def _item(
     *,
     linked_prs: int = 0,
     closing_issues: int = 0,
-    content_type: str = "issue",
+    content_type: ProjectContentType = "issue",
 ) -> ProjectItem:
     return ProjectItem(
         id="item-1",
         content_id="issue-1",
-        content_type=content_type,  # type: ignore[arg-type]
+        content_type=content_type,
         repository="org/repo",
         number=1,
         title="Title",
