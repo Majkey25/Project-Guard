@@ -293,13 +293,18 @@ jobs:
               if (latest.mergeable !== true || !['clean', 'unstable'].includes(latest.mergeable_state) || !(await checksPass(latest))) {
                 throw new Error('Current checks, reviews or mergeability still block merging.');
               }
+              const workflowId = repo === 'skloservis-brod' ? 'site.yml' : 'deploy.yml';
+              const { data: deployment } = await github.rest.actions.getWorkflow({ owner, repo, workflow_id: workflowId });
+              if (deployment.state !== 'active' || deployment.path !== `.github/workflows/${workflowId}`) {
+                throw new Error(`The configured deployment workflow ${workflowId} is inactive or mismatched.`);
+              }
               await fresh();
               // Normal protected merge only. No admin override, review approval or asynchronous merge request.
               const { data: merged } = await github.rest.pulls.merge({ ...args, sha, merge_method: 'squash' });
               if (merged.merged !== true || !/^[a-f0-9]{40}$/.test(merged.sha || '')) throw new Error('GitHub did not confirm merged:true and a merge SHA.');
               try {
                 await github.rest.actions.createWorkflowDispatch({ owner, repo, ref: 'main',
-                  workflow_id: repo === 'skloservis-brod' ? 'site.yml' : 'deploy.yml',
+                  workflow_id: workflowId,
                   ...(repo === 'skloservis-brod' ? { inputs: { publish: 'true' } } : {}) });
                 core.notice(`Merged ${merged.sha}; deployment dispatched on main. Deployment success is not verified here.`);
               } catch (error) {
