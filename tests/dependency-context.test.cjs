@@ -51,6 +51,8 @@ function fixture(repo = 'init') {
         required_status_checks: names.map(context => ({ context, integration_id: 15368 })) } }],
     ruleset: { enforcement: 'active', bypass_actors: [], current_user_can_bypass: 'never' },
     workflow: { id: 123, check_suite_id: 456 },
+    deployment: { state: 'active', path: repo === 'skloservis-brod'
+      ? '.github/workflows/site.yml' : '.github/workflows/deploy.yml' },
     runs: names.map(name => ({ name, status: 'completed', conclusion: 'success', app: { id: 15368, slug: 'github-actions' } })),
     statuses: [], releases: [{ tag_name: 'astro@5.1.2', draft: false, body: 'Fixes an upstream rendering issue.' }],
     mergeResponse: { merged: true, sha: mergedSha },
@@ -126,6 +128,11 @@ async function execute(state) {
         }
         assert.equal(params.run_id, state.publish.job.run_id);
         return { data: clone(state.publish.workflow) };
+      },
+      getWorkflow: async params => {
+        record('deployment', params);
+        if (state.deploymentReadError) throw state.deploymentReadError;
+        return { data: clone(state.deployment) };
       },
       createWorkflowDispatch: async params => {
       record('dispatch', params);
@@ -350,6 +357,20 @@ test('review blocks and merge rejection never approve or dispatch deployment', a
     await execute(state);
     assert(!state.calls.some(call => call.op === 'dispatch'));
     assert(state.notices.some(notice => notice.includes('Protected merge rejected')));
+  }
+});
+
+test('inactive or unavailable deployment keeps dependency merge manual', async () => {
+  for (const change of [
+    state => { state.deployment.state = 'deleted'; },
+    state => { state.deployment.path = '.github/workflows/cloudflare.yml'; },
+    state => { state.deploymentReadError = Object.assign(new Error('Workflow not found'), { status: 404 }); },
+  ]) {
+    const state = fixture();
+    change(state);
+    await execute(state);
+    noMerge(state);
+    assert(state.calls.some(call => call.op === 'deployment' && call.workflow_id === 'deploy.yml'));
   }
 });
 
