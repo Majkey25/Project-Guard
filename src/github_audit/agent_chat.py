@@ -108,13 +108,20 @@ def build_field_plan(
     return ApplyPlan(changes=changes, skipped=skipped)
 
 
-def summarize_findings(total_rows: int, visible_rows: int, stats: Mapping[str, int] | None) -> str:
+def summarize_findings(
+    total_rows: int,
+    visible_rows: int,
+    stats: Mapping[str, int] | None,
+    *,
+    branch_context: str | None = None,
+) -> str:
     if stats is None:
-        return "No scan results yet. Run a scan first."
-    return (
+        return branch_context or "No scan results yet. Run a scan first."
+    summary = (
         f"Scan has {stats['findings']} findings from {stats['issues']} issues "
         f"and {stats['prs']} PRs. Table shows {visible_rows} of {total_rows} rows."
     )
+    return f"{summary}\n\n{branch_context}" if branch_context else summary
 
 
 def _resolve_field_name(fields: list[ProjectFieldDefinition], request: FieldRequest) -> str:

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 ItemType = Literal["issue", "pull_request"]
 FieldKind = Literal["field", "single_select", "iteration"]
@@ -220,6 +221,15 @@ class AuditFinding(BaseModel):
         return self.state.capitalize() if self.state else ""
 
 
+@dataclass(slots=True)
+class ScanCoverage:
+    """In-memory identities include items without findings and stay out of public reports."""
+
+    issue_ids: tuple[str, ...] = ()
+    pull_request_ids: tuple[str, ...] = ()
+    lower_bound: bool = False
+
+
 class AuditResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -231,6 +241,11 @@ class AuditResult(BaseModel):
     scanned_issue_count: int
     scanned_pull_request_count: int
     limitations: list[str] = Field(default_factory=list)
+    _coverage: ScanCoverage = PrivateAttr(default_factory=ScanCoverage)
+
+    @property
+    def coverage(self) -> ScanCoverage:
+        return self._coverage
 
 
 class ApplyChange(BaseModel):
@@ -425,10 +440,14 @@ class BranchInfo(BaseModel):
     last_commit_message: str = ""
     pull_requests: list[BranchPullRequest] = Field(default_factory=list[BranchPullRequest])
     pull_requests_total: int = 0
+    open_pull_requests_count: int = 0
 
     @property
     def pr_state(self) -> str:
         """Best associated-PR state: open beats merged beats closed."""
+        # An open PR may fall outside the five most recently updated PRs.
+        if self.open_pull_requests_count:
+            return "open"
         states = {pr.state.upper() for pr in self.pull_requests}
         for state, label in (("OPEN", "open"), ("MERGED", "merged"), ("CLOSED", "closed")):
             if state in states:

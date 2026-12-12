@@ -8,6 +8,7 @@ from github_audit.models import (
     ProjectContentType,
     ProjectItem,
 )
+from github_audit.report import audit_text
 from github_audit.scanner import content_from_project_item
 
 
@@ -129,6 +130,8 @@ def test_merge_audits_merges_findings() -> None:
     b = _audit(repos=["org/repo-b"], findings=[_finding("org/repo-b", 2, 2)], project_number=2)
     result = merge_audits([a, b])
     assert len(result.findings) == 2
+    assert result.scanned_issue_count == 2
+    assert result.coverage.lower_bound
 
 
 def test_merge_audits_deduplicates_repos() -> None:
@@ -153,9 +156,7 @@ def test_merge_audits_sorts_findings() -> None:
     assert numbers == sorted(numbers)
 
 
-def test_merge_audits_takes_max_counts() -> None:
-    # each per-project scan iterates the same search results, so summing would
-    # count every item once per project
+def test_merge_audits_without_item_ids_reports_lower_bounds() -> None:
     a = AuditResult(
         organization="org",
         repositories=[],
@@ -173,3 +174,4 @@ def test_merge_audits_takes_max_counts() -> None:
     result = merge_audits([a, b])
     assert result.scanned_issue_count == 5
     assert result.scanned_pull_request_count == 2
+    assert "lower bounds" in audit_text(result)

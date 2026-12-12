@@ -5,14 +5,17 @@ from urllib.parse import quote
 
 from github_audit.github_client import (
     GitHubClient,
+    GitHubError,
     JsonObject,
     as_list,
     as_object,
+    next_cursor,
     optional_str,
     required_int,
     required_str,
 )
 from github_audit.models import BranchInfo, BranchPullRequest
+from github_audit.project_fields import parse_total_count
 
 BRANCHES_QUERY = """
 query RepoBranches($owner: String!, $name: String!, $after: String) {
@@ -42,6 +45,7 @@ query RepoBranches($owner: String!, $name: String!, $after: String) {
             url
           }
         }
+        openPullRequests: associatedPullRequests(first: 1, states: [OPEN]) { totalCount }
       }
       pageInfo { hasNextPage endCursor }
     }
@@ -63,8 +67,9 @@ def fetch_branches(client: GitHubClient, repositories: list[str]) -> list[Branch
 
 def fetch_repo_branches(client: GitHubClient, repository: str) -> list[BranchInfo]:
     owner, _, name = repository.partition("/")
-    branches: list[BranchInfo] = []
+    branches_by_name: dict[str, BranchInfo] = {}
     after: str | None = None
+    seen: set[str] = set()
     while True:
         data = client.graphql(BRANCHES_QUERY, {"owner": owner, "name": name, "after": after})
         repo = as_object(data.get("repository"), "repository")
@@ -76,12 +81,15 @@ def fetch_repo_branches(client: GitHubClient, repository: str) -> list[BranchInf
         )
         connection = as_object(repo.get("refs"), "repository.refs")
         for node in as_list(connection.get("nodes"), "repository.refs.nodes"):
-            branches.append(parse_branch(as_object(node, "branch"), repository, default_name))
-        page_info = as_object(connection.get("pageInfo"), "repository.refs.pageInfo")
-        if page_info.get("hasNextPage") is not True:
+            branch = parse_branch(as_object(node, "branch"), repository, default_name)
+            previous = branches_by_name.get(branch.name)
+            if previous is not None and previous != branch:
+                raise GitHubError("GitHub returned conflicting branch data. Run the scan again.")
+            branches_by_name[branch.name] = branch
+        after = next_cursor(connection, "repository.refs", seen)
+        if after is None:
             break
-        after = optional_str(page_info.get("endCursor"))
-    return branches
+    return list(branches_by_name.values())
 
 
 def parse_branch(raw: JsonObject, repository: str, default_name: str | None) -> BranchInfo:
@@ -98,6 +106,10 @@ def parse_branch(raw: JsonObject, repository: str, default_name: str | None) -> 
             else None
         ) or optional_str(author_raw.get("name"))
     prs_raw = as_object(raw.get("associatedPullRequests"), "associatedPullRequests")
+    total = required_int(prs_raw.get("totalCount"), "associatedPullRequests.totalCount")
+    open_count = parse_total_count(raw, "openPullRequests")
+    if isinstance(open_count, bool) or not 0 <= open_count <= total:
+        raise GitHubError("Invalid openPullRequests.totalCount. Run the scan again.")
     pull_requests = [
         BranchPullRequest(
             number=required_int(pr.get("number"), "pr number"),
@@ -118,7 +130,6 @@ def parse_branch(raw: JsonObject, repository: str, default_name: str | None) -> 
         last_committer=committer,
         last_commit_message=optional_str(commit.get("messageHeadline")) or "",
         pull_requests=pull_requests,
-        pull_requests_total=required_int(
-            prs_raw.get("totalCount"), "associatedPullRequests.totalCount"
-        ),
+        pull_requests_total=total,
+        open_pull_requests_count=open_count,
     )

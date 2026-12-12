@@ -154,6 +154,20 @@ def optional_str(value: JsonValue) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def next_cursor(connection: JsonObject, name: str, seen: set[str]) -> str | None:
+    page_info = as_object(connection.get("pageInfo"), f"{name}.pageInfo")
+    has_next = page_info.get("hasNextPage")
+    if has_next is False:
+        return None
+    if has_next is not True:
+        raise GitHubError(f"{name}.pageInfo.hasNextPage is missing or not a boolean")
+    cursor = optional_str(page_info.get("endCursor"))
+    if cursor is None or not cursor.strip() or cursor in seen:
+        raise GitHubError(f"GitHub {name} pagination did not advance. Retry the request.")
+    seen.add(cursor)
+    return cursor
+
+
 def required_str(value: JsonValue, name: str) -> str:
     if isinstance(value, str):
         return value

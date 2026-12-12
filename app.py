@@ -39,7 +39,8 @@ from github_audit.project_fields import (
     fetch_repo_milestones,
     search_items,
 )
-from github_audit.scanner import parse_github_date, scan_all
+from github_audit.report import EMPTY_SCAN_MESSAGE, MULTI_PROJECT_NOTE
+from github_audit.scanner import combine_audits, parse_github_date, scan_all
 
 st.set_page_config(page_title="GitHub Audit", page_icon="🔍", layout="wide")
 
@@ -599,6 +600,7 @@ with st.sidebar:
         st.session_state.agent_pending_writes = []
         st.session_state.agent_pending_scan = False
         st.session_state.agent_pending_control_updates = None
+        st.session_state.chat_message_history = []
         st.session_state.limitations = list[str]()
         st.rerun()
 
@@ -635,6 +637,7 @@ _agent_scope = sha256(
             updated_to,
             inc_issues,
             inc_prs,
+            inc_branches,
             inc_closed,
             inc_closed_prs,
             inc_unassigned,
@@ -669,12 +672,22 @@ if st.session_state.agent_scope != _agent_scope and (
 st.session_state.agent_scope = _agent_scope
 
 
-def _run_scan() -> None:
+def _repository_settings() -> dict[str, str | bool]:
+    return {
+        "github_token": token,
+        "github_org": org,
+        "github_include_all_repositories": inc_all_repos,
+        "github_repository_allowlist_raw": "" if inc_all_repos else _csv(repo_allowlist),
+        "github_repository_denylist_raw": _csv(repo_denylist),
+    }
+
+
+def _run_item_scan() -> list[str] | None:
+    """Return completed repository discovery even if a later item check fails."""
     try:
         settings = Settings.model_validate(
             {
-                "github_token": token,
-                "github_org": org,
+                **_repository_settings(),
                 "github_project_numbers_raw": ""
                 if include_all_projects
                 else _project_numbers(project_numbers),
@@ -697,21 +710,19 @@ def _run_scan() -> None:
                 "require_assignee": require_assignee,
                 # silence the validator when no assignees are entered
                 "require_target_assignee": require_target and bool(assignees.strip()),
-                "github_include_all_repositories": inc_all_repos,
-                "github_repository_allowlist_raw": "" if inc_all_repos else _csv(repo_allowlist),
-                "github_repository_denylist_raw": _csv(repo_denylist),
             }
         )
     except ValidationError as exc:
         msgs = "; ".join(e["msg"] for e in exc.errors())
         st.session_state.error = f"Configuration error: {msgs}"
         _clear_scan_results()
-        return
+        return None
     except ValueError as exc:
         st.session_state.error = str(exc)
         _clear_scan_results()
-        return
+        return None
 
+    repositories: list[str] | None = None
     try:
         with GitHubClient(settings.github_token) as client:
             repositories = discover_repositories(client, settings)
@@ -738,7 +749,7 @@ def _run_scan() -> None:
             if not discoveries:
                 st.session_state.error = "No projects discovered. Check the project scan scope."
                 _clear_scan_results()
-                return
+                return repositories
             results = scan_all(
                 client, settings, discoveries, searched_items, project_items_by_number=project_items
             )
@@ -746,43 +757,25 @@ def _run_scan() -> None:
         st.session_state.error = str(exc)
         # stale findings must not stay addressable by the write agent after a failed scan
         _clear_scan_results()
-        return
+        return repositories
 
+    audit = combine_audits(results)
     rows: list[FindingRow] = []
-    # each per-project scan iterates the same search results, so summing the
-    # per-scan counts would count every item once per project
-    issues = max((r.scanned_issue_count for r in results), default=0)
-    prs = max((r.scanned_pull_request_count for r in results), default=0)
-    # key → (FindingRow, AuditFinding) — deduplicate across project scans,
-    # preferring the scan of a board the item is actually on, then fewest missing
-    # fields (item may be on project A but not B)
-    best: dict[tuple[str, str, int], tuple[FindingRow, AuditFinding]] = {}
-    for r in results:
-        for f in r.findings:
-            row: FindingRow = {
-                "repository": f.repository.split("/")[-1],
-                "item_type": "PR" if f.item_type == "pull_request" else "Issue",
-                "state": f.display_state,
-                "number": f.number,
-                "updated_at": _date_label(f.updated_at),
-                "title": f.title,
-                "assignees": ", ".join(f.assignees) if f.assignees else "(none)",
-                "missing_fields": ", ".join(f.missing_fields),
-                "url": f.url,
-            }
-            key = (row["repository"], row["item_type"], row["number"])
-            existing = best.get(key)
-            rank = (f.project_item_id is None, len(f.missing_fields))
-            if existing is None or rank < (
-                existing[1].project_item_id is None,
-                len(existing[1].missing_fields),
-            ):
-                best[key] = (row, f)
-
-    rows = [v[0] for v in best.values()]
-    findings_by_key = {k: v[1] for k, v in best.items()}
-
-    limitations = list({lim for r in results for lim in r.limitations})
+    findings_by_key: dict[tuple[str, str, int], AuditFinding] = {}
+    for f in audit.findings:
+        row: FindingRow = {
+            "repository": f.repository.split("/")[-1],
+            "item_type": "PR" if f.item_type == "pull_request" else "Issue",
+            "state": f.display_state,
+            "number": f.number,
+            "updated_at": _date_label(f.updated_at),
+            "title": f.title,
+            "assignees": ", ".join(f.assignees) if f.assignees else "(none)",
+            "missing_fields": ", ".join(f.missing_fields),
+            "url": f.url,
+        }
+        rows.append(row)
+        findings_by_key[row["repository"], row["item_type"], row["number"]] = f
 
     st.session_state.scan_time = datetime.now().strftime("%Y-%m-%d %H:%M")
     st.session_state.rows = rows
@@ -794,16 +787,26 @@ def _run_scan() -> None:
         discovery.project_number: discovery.fields for discovery in discoveries
     }
     st.session_state.error = None
-    st.session_state.stats = {"issues": issues, "prs": prs, "findings": len(rows)}
-    st.session_state.limitations = limitations
+    st.session_state.stats = {
+        "issues": audit.scanned_issue_count,
+        "prs": audit.scanned_pull_request_count,
+        "findings": len(rows),
+    }
+    st.session_state.limitations = audit.limitations
     st.session_state.agent_pending_writes = []
     st.session_state.agent_pending_project_id = None
     st.session_state.agent_pending_fields = None
     st.session_state.agent_pending_content_id = None
+    return repositories
 
 
 def _is_stale(row: BranchRow, threshold: int) -> bool:
     return row["age_days"] >= threshold and row["pr_state"] != "open"
+
+
+def _stale_criteria(threshold: int) -> str:
+    unit = "day" if threshold == 1 else "days"
+    return f"no open PR and last commit at least {threshold} calendar {unit} before the scan date"
 
 
 def _pr_label(state: str, is_draft: bool) -> str:
@@ -836,18 +839,17 @@ def _branch_rows(branches: list[BranchInfo]) -> list[BranchRow]:
     return branch_rows
 
 
-def _run_branch_scan() -> None:
+def _run_branch_scan(repositories: list[str] | None) -> None:
     try:
         settings = Settings.model_validate(
             {
-                "github_token": token,
-                "github_org": org,
+                **_repository_settings(),
                 # branch audit needs no project boards — skip project validation
                 "my_work_mode": True,
+                # Settings requires an item type even for repository discovery.
+                # Neither item scanner runs here, including with a saved branches-only scope.
+                "include_issues": True,
                 "require_target_assignee": False,
-                "github_include_all_repositories": inc_all_repos,
-                "github_repository_allowlist_raw": "" if inc_all_repos else _csv(repo_allowlist),
-                "github_repository_denylist_raw": _csv(repo_denylist),
             }
         )
     except ValidationError as exc:
@@ -856,7 +858,8 @@ def _run_branch_scan() -> None:
         return
     try:
         with GitHubClient(settings.github_token) as client:
-            repositories = discover_repositories(client, settings)
+            if repositories is None:
+                repositories = discover_repositories(client, settings)
             branches = fetch_branches(client, repositories)
     except GitHubError as exc:
         st.session_state.branches_error = str(exc)
@@ -881,30 +884,26 @@ def _scan_request_error() -> str | None:
     return None
 
 
-if scan_btn:
+def _run_scan() -> None:
+    st.session_state.agent_pending_scan = False
     _clear_scan_results()
     st.session_state.limitations = list[str]()
     scan_error = _scan_request_error()
+    st.session_state.error = scan_error
     if scan_error:
-        st.session_state.error = scan_error
-    else:
-        st.session_state.error = None
-        if inc_issues or inc_prs:
-            with st.spinner("Scanning issues and pull requests — this may take a minute…"):
-                _run_scan()
-        if inc_branches:
-            with st.spinner("Fetching branches from GitHub…"):
-                _run_branch_scan()
+        return
 
-if st.session_state.agent_pending_scan:
-    st.session_state.agent_pending_scan = False
-    scan_error = _scan_request_error()
-    if scan_error:
-        st.session_state.error = scan_error
-    else:
-        st.session_state.error = None
-        with st.spinner("AI assistant rerunning the scan…"):
-            _run_scan()
+    repositories = None
+    if inc_issues or inc_prs:
+        with st.spinner("Scanning issues and pull requests — this may take a minute…"):
+            repositories = _run_item_scan()
+    if inc_branches:
+        with st.spinner("Fetching branches from GitHub…"):
+            _run_branch_scan(repositories)
+
+
+if scan_btn or st.session_state.agent_pending_scan:
+    _run_scan()
 
 
 def _llm_settings() -> Settings:
@@ -915,6 +914,7 @@ def _llm_settings() -> Settings:
             "github_org": org or "x",
             "github_project_numbers_raw": "1",
             "github_include_all_repositories": True,
+            "include_issues": True,
             "require_target_assignee": False,
             "llm_enabled": True,
             "llm_provider": llm_provider,
@@ -1077,6 +1077,14 @@ def _agent_reply(
         # Let "add estimate 5 to #123"-style prompts work without the dropdown.
         selected_finding = _finding_from_prompt(prompt, findings_store)
 
+    def scan_summary(*, include_branch_details: bool = False) -> str:
+        return summarize_findings(
+            len(rows_for_summary),
+            len(filtered_for_summary),
+            stats_for_summary,
+            branch_context=_branches_context(include_details=include_branch_details),
+        )
+
     if command.explain:
         if selected_finding is not None:
             if llm_ready:
@@ -1130,7 +1138,7 @@ def _agent_reply(
                     "Enable AI (LLM_MODEL_NAME + LLM_API_KEY or Ollama) to get a batch summary."
                 )
         else:
-            replies.append("No findings to explain. Run a scan first.")
+            replies.append(scan_summary())
 
     if not replies:
         if llm_ready:
@@ -1143,14 +1151,7 @@ def _agent_reply(
                     trim_message_history,
                 )
 
-                ctx_parts = [
-                    summarize_findings(
-                        len(rows_for_summary), len(filtered_for_summary), stats_for_summary
-                    )
-                ]
-                branches_ctx = _branches_context()
-                if branches_ctx:
-                    ctx_parts.append(branches_ctx)
+                context = scan_summary(include_branch_details=True)
                 stored_history: list[ModelMessage] = cast(
                     list[ModelMessage],
                     st.session_state.get("chat_message_history") or [],
@@ -1200,7 +1201,7 @@ def _agent_reply(
 
                     agent_result = project_agent_chat(
                         prompt,
-                        "\n\n".join(ctx_parts),
+                        context,
                         selected_finding,
                         fields,
                         project_id,
@@ -1238,7 +1239,7 @@ def _agent_reply(
 
                 reply, new_msgs = general_chat(
                     prompt,
-                    "\n\n".join(ctx_parts),
+                    context,
                     _llm_settings(),
                     message_history=stored_history,
                 )
@@ -1251,11 +1252,7 @@ def _agent_reply(
             except Exception as exc:
                 replies.append(f"AI error: {exc}")
         else:
-            replies.append(
-                summarize_findings(
-                    len(rows_for_summary), len(filtered_for_summary), stats_for_summary
-                )
-            )
+            replies.append(scan_summary())
             replies.append(
                 "Configure an LLM (sidebar → 🧠 AI Assistant) to ask anything. "
                 "Without LLM, only scan control commands are available."
@@ -1448,8 +1445,8 @@ def _branches_offline_html(branch_rows: list[BranchRow], threshold: int) -> str:
     ]
     subtitle = (
         f"{org or 'GitHub'} · scanned {st.session_state.branches_time or '?'} · "
-        f"{len(branch_rows)} branches · stale = no open PR and no commit "
-        f"in {threshold} days · filters work fully offline"
+        f"{len(branch_rows)} branches · stale = {_stale_criteria(threshold)} · "
+        "filters work fully offline"
     )
     return render_offline_html("GitHub Audit — Branches", subtitle, columns, export_rows)
 
@@ -1458,18 +1455,22 @@ def _branches_offline_html(branch_rows: list[BranchRow], threshold: int) -> str:
 _BRANCH_CONTEXT_LIMIT = 60
 
 
-def _branches_context() -> str | None:
+def _branches_context(*, include_details: bool) -> str | None:
     """Compact branch-audit summary for the AI assistant context."""
     branch_rows = cast(list[BranchRow] | None, st.session_state.branches)
-    if branch_rows is None:
+    if branch_rows is None or not inc_branches:
         return None
     threshold = int(st.session_state.get("branch_stale_threshold", 30))
     stale_count = sum(1 for row in branch_rows if _is_stale(row, threshold))
-    lines = [
+    summary = (
         f"Branch audit: {len(branch_rows)} branches scanned, {stale_count} stale "
-        f"(no open PR and last commit older than {threshold} days). "
-        "Oldest first (default branches excluded):"
-    ]
+        f"({_stale_criteria(threshold)})."
+    )
+    if st.session_state.branches_error:
+        summary = f"Refresh failed. Showing the last successful branch scan.\n{summary}"
+    if not include_details or not branch_rows:
+        return summary
+    lines = [f"{summary} Oldest first (default branches excluded):"]
     for row in branch_rows[:_BRANCH_CONTEXT_LIMIT]:
         marker = " [STALE]" if _is_stale(row, threshold) else ""
         lines.append(
@@ -1486,14 +1487,14 @@ def _render_branch_tab() -> None:
     with bc1:
         threshold = int(
             st.number_input(
-                "Stale after (days)",
+                "Stale threshold (days)",
                 min_value=1,
                 max_value=3650,
                 value=30,
                 key="branch_stale_threshold",
                 help=(
-                    "A branch counts as stale when its last commit is older than this "
-                    "and it has no open pull request. Adjust freely — nothing is deleted."
+                    "A branch with no open pull request is stale if its last commit was "
+                    "at least this many calendar days before the scan date. Nothing is deleted."
                 ),
             )
         )
@@ -1518,7 +1519,7 @@ def _render_branch_tab() -> None:
     no_pr = sum(1 for row in branch_rows if row["pr_state"] == "none")
     m1, m2, m3 = st.columns(3)
     m1.metric("Branches", len(branch_rows))
-    m2.metric(f"Stale (>{threshold}d, no open PR)", len(stale_rows))
+    m2.metric(f"Stale (≥{threshold}d, no open PR)", len(stale_rows))
     m3.metric("Without any PR", no_pr)
     if st.session_state.branches_time:
         st.caption(f"Last branch scan: {st.session_state.branches_time}")
@@ -1624,14 +1625,16 @@ def _render_findings_tab() -> None:
     c1.metric("Issues scanned", stats["issues"])
     c2.metric("PRs scanned", stats["prs"])
     c3.metric("Findings", stats["findings"])
+    if len(st.session_state.project_ids_by_number or {}) > 1:
+        st.caption(MULTI_PROJECT_NOTE)
 
     if not rows:
         with _ai_popover:
             _render_agent_assistant([])
         if stats["issues"] + stats["prs"] == 0:
-            st.info("No issues or pull requests were audited. Check the scan scope and filters.")
+            st.info(EMPTY_SCAN_MESSAGE)
         else:
-            st.success("✅ No findings — everything looks good!")
+            st.success("✅ No findings for the audited items.")
         return
 
     # ── filters ───────────────────────────────────────────────────────────────
