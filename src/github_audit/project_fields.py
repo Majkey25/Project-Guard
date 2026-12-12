@@ -13,6 +13,7 @@ from github_audit.github_client import (
     JsonValue,
     as_list,
     as_object,
+    next_cursor,
     optional_str,
     required_int,
     required_str,
@@ -383,17 +384,18 @@ def _fetch_repo_named_ids(
     label_key: str = "name",
 ) -> dict[str, str]:
     owner, name = split_repository(repository)
+    connection_path = f"repository.{connection_name}"
     results: dict[str, str] = {}
     after: str | None = None
+    seen: set[str] = set()
     while True:
         data = client.graphql(query, {"owner": owner, "name": name, "after": after})
         repo = as_object(data.get("repository"), "repository")
-        connection = as_object(repo.get(connection_name), f"repository.{connection_name}")
+        connection = as_object(repo.get(connection_name), connection_path)
         results.update(parse_named_ids(connection.get("nodes"), label_key))
-        page_info = as_object(connection.get("pageInfo"), f"repository.{connection_name}.pageInfo")
-        if page_info.get("hasNextPage") is not True:
+        after = next_cursor(connection, connection_path, seen)
+        if after is None:
             break
-        after = optional_str(page_info.get("endCursor"))
     return results
 
 
@@ -420,20 +422,22 @@ def fetch_project_fields(
     client: GitHubClient, org: str, project_number: int
 ) -> tuple[JsonObject, list[ProjectFieldDefinition]]:
     project: JsonObject = {}
-    fields: list[ProjectFieldDefinition] = []
+    fields_by_id: dict[str, ProjectFieldDefinition] = {}
     after: str | None = None
+    seen: set[str] = set()
     while True:
         data = client.graphql(PROJECT_QUERY, {"org": org, "number": project_number, "after": after})
         organization = as_object(data.get("organization"), "organization")
         raw_project = as_object(organization.get("projectV2"), "projectV2")
         project = raw_project
         connection = as_object(raw_project.get("fields"), "projectV2.fields")
-        fields.extend(parse_field_nodes(as_list(connection.get("nodes"), "projectV2.fields.nodes")))
-        page_info = as_object(connection.get("pageInfo"), "projectV2.fields.pageInfo")
-        if page_info.get("hasNextPage") is not True:
+        nodes = as_list(connection.get("nodes"), "projectV2.fields.nodes")
+        for definition in parse_field_nodes(nodes):
+            fields_by_id[definition.id] = definition
+        after = next_cursor(connection, "projectV2.fields", seen)
+        if after is None:
             break
-        after = optional_str(page_info.get("endCursor"))
-    return project, fields
+    return project, list(fields_by_id.values())
 
 
 def fetch_repositories(
@@ -442,9 +446,9 @@ def fetch_repositories(
     if include_all:
         return fetch_all_repositories(client, org)
     repositories: list[str] = []
-    for entry in allowlist:
-        # config accepts bare name or org/name; the query needs the bare name
-        name = entry.split("/")[-1]
+    # Both repo and org/repo select the same repository in the configured organization.
+    names = (entry.rsplit("/", 1)[-1] for entry in allowlist)
+    for name in dict.fromkeys(names):
         data = client.graphql(REPOSITORY_QUERY, {"org": org, "name": name})
         organization = as_object(data.get("organization"), "organization")
         repository = as_object(organization.get("repository"), f"repository {name}")
@@ -459,6 +463,7 @@ def fetch_repositories(
 def fetch_all_repositories(client: GitHubClient, org: str) -> list[str]:
     repositories: list[str] = []
     after: str | None = None
+    seen: set[str] = set()
     while True:
         data = client.graphql(REPOSITORIES_QUERY, {"org": org, "after": after})
         organization = as_object(data.get("organization"), "organization")
@@ -471,16 +476,16 @@ def fetch_all_repositories(client: GitHubClient, org: str) -> list[str]:
                 repositories.append(
                     required_str(repository.get("nameWithOwner"), "repository.nameWithOwner")
                 )
-        page_info = as_object(connection.get("pageInfo"), "organization.repositories.pageInfo")
-        if page_info.get("hasNextPage") is not True:
+        after = next_cursor(connection, "organization.repositories", seen)
+        if after is None:
             break
-        after = optional_str(page_info.get("endCursor"))
-    return repositories
+    return list(dict.fromkeys(repositories))
 
 
 def fetch_project_numbers(client: GitHubClient, org: str, *, include_closed: bool) -> list[int]:
     project_numbers: list[int] = []
     after: str | None = None
+    seen: set[str] = set()
     while True:
         data = client.graphql(PROJECT_NUMBERS_QUERY, {"org": org, "after": after})
         organization = as_object(data.get("organization"), "organization")
@@ -489,16 +494,16 @@ def fetch_project_numbers(client: GitHubClient, org: str, *, include_closed: boo
             project = as_object(node, "project")
             if include_closed or project.get("closed") is not True:
                 project_numbers.append(required_int(project.get("number"), "project.number"))
-        page_info = as_object(connection.get("pageInfo"), "organization.projectsV2.pageInfo")
-        if page_info.get("hasNextPage") is not True:
+        after = next_cursor(connection, "organization.projectsV2", seen)
+        if after is None:
             break
-        after = optional_str(page_info.get("endCursor"))
-    return project_numbers
+    return list(dict.fromkeys(project_numbers))
 
 
 def fetch_project_items(client: GitHubClient, org: str, project_number: int) -> list[ProjectItem]:
-    items: list[ProjectItem] = []
+    items_by_id: dict[str, ProjectItem] = {}
     after: str | None = None
+    seen: set[str] = set()
     while True:
         data = client.graphql(
             PROJECT_ITEMS_QUERY, {"org": org, "number": project_number, "after": after}
@@ -506,31 +511,28 @@ def fetch_project_items(client: GitHubClient, org: str, project_number: int) -> 
         organization = as_object(data.get("organization"), "organization")
         project = as_object(organization.get("projectV2"), "projectV2")
         connection = as_object(project.get("items"), "projectV2.items")
+        after = next_cursor(connection, "projectV2.items", seen)
         for node in as_list(connection.get("nodes"), "projectV2.items.nodes"):
             item_node = as_object(node, "project item")
             item = parse_project_item(item_node)
             raw_values = as_object(item_node.get("fieldValues"), "project item fieldValues")
-            page_info = as_object(raw_values.get("pageInfo"), "project item fieldValues.pageInfo")
-            if page_info.get("hasNextPage") is True:
+            field_cursor = next_cursor(raw_values, "project item fieldValues", set())
+            if field_cursor is not None:
                 item.field_values.update(
-                    fetch_remaining_field_values(
-                        client,
-                        item.id,
-                        optional_str(page_info.get("endCursor")),
-                    )
+                    fetch_remaining_field_values(client, item.id, field_cursor)
                 )
-            items.append(item)
-        page_info = as_object(connection.get("pageInfo"), "projectV2.items.pageInfo")
-        if page_info.get("hasNextPage") is not True:
+            # Pages can overlap. Redacted rows have a board item ID but no content ID.
+            items_by_id[item.id] = item
+        if after is None:
             break
-        after = optional_str(page_info.get("endCursor"))
-    return items
+    return list(items_by_id.values())
 
 
 def fetch_remaining_field_values(
     client: GitHubClient, item_id: str, after: str | None
 ) -> dict[str, ProjectFieldValue]:
     values: dict[str, ProjectFieldValue] = {}
+    seen: set[str] = {after} if after else set()
     while after:
         data = client.graphql(ITEM_FIELD_VALUES_QUERY, {"id": item_id, "after": after})
         node = as_object(data.get("node"), "node")
@@ -538,10 +540,7 @@ def fetch_remaining_field_values(
         values.update(
             parse_field_value_nodes(as_list(connection.get("nodes"), "node.fieldValues.nodes"))
         )
-        page_info = as_object(connection.get("pageInfo"), "node.fieldValues.pageInfo")
-        if page_info.get("hasNextPage") is not True:
-            break
-        after = optional_str(page_info.get("endCursor"))
+        after = next_cursor(connection, "node.fieldValues", seen)
     return values
 
 
@@ -629,6 +628,7 @@ def run_search(
         budget = _SearchBudget(DEFAULT_SEARCH_MAX_PAGES, DEFAULT_SEARCH_MAX_ITEMS)
     items: list[GitHubContent] = []
     after: str | None = None
+    seen: set[str] = set()
     while True:
         budget.consume(pages=1)
         data = client.graphql(SEARCH_QUERY, {"query": query, "after": after})
@@ -639,13 +639,9 @@ def run_search(
             item = parse_content(as_object(node, "search node"))
             if item is not None:
                 items.append(item)
-        page_info = as_object(connection.get("pageInfo"), "search.pageInfo")
-        if page_info.get("hasNextPage") is not True:
+        after = next_cursor(connection, "search", seen)
+        if after is None:
             break
-        next_after = optional_str(page_info.get("endCursor"))
-        if not next_after or next_after == after:
-            raise GitHubError("GitHub search pagination did not advance; no audit was produced")
-        after = next_after
     return items
 
 

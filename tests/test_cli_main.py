@@ -119,17 +119,30 @@ def test_cli_discover_writes_json(tmp_path: Path) -> None:
 # ── scan ──────────────────────────────────────────────────────────────────────
 
 
-def test_cli_scan_exits_zero() -> None:
+@pytest.mark.parametrize(("count", "findings"), [(0, 0), (1, 0), (1, 1)])
+def test_cli_scan_reports_audited_scope(
+    count: int, findings: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    audit = _audit(findings)
+    audit.scanned_issue_count = count
     with (
         patch("github_audit.cli.load_settings", return_value=_settings_mock()),
         patch("github_audit.cli.GitHubClient"),
         patch("github_audit.cli.discover_repositories", return_value=["OKsystem/repo"]),
         patch("github_audit.cli.search_items", return_value=[]),
         patch("github_audit.cli.discover_all", return_value=[_discovery()]),
-        patch("github_audit.cli.scan_all", return_value=[_audit(1)]),
+        patch("github_audit.cli.scan_all", return_value=[audit]),
     ):
         code = main(["scan"])
     assert code == 0
+    text = capsys.readouterr().out
+    if findings:
+        assert "Findings: 1" in text
+    elif count:
+        assert "No findings." in text
+    else:
+        assert "No issues or pull requests were audited" in text
+        assert "No findings." not in text
 
 
 def test_cli_scan_json_flag() -> None:

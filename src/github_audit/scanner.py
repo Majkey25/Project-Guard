@@ -88,8 +88,8 @@ def scan(
         content_by_id[item.id] = item
 
     findings: list[AuditFinding] = []
-    issue_count = 0
-    pull_request_count = 0
+    issue_ids: list[str] = []
+    pull_request_ids: list[str] = []
     for content in content_by_id.values():
         if not in_updated_range(content, settings):
             continue
@@ -105,25 +105,82 @@ def scan(
         ):
             continue
         if isinstance(content, GitHubIssue):
-            issue_count += 1
-        if isinstance(content, GitHubPullRequest):
-            pull_request_count += 1
+            issue_ids.append(content.id)
+        else:
+            pull_request_ids.append(content.id)
         finding = evaluate_item(content, project_item, settings)
         if finding is not None:
             finding.project_number = discovery.project_number
             finding.project_title = discovery.project_title
             findings.append(finding)
 
-    return AuditResult(
+    audit = AuditResult(
         organization=settings.github_org,
         project_number=discovery.project_number,
         project_title=discovery.project_title,
         repositories=discovery.repositories,
         findings=sorted(findings, key=lambda item: (item.repository, item.item_type, item.number)),
-        scanned_issue_count=issue_count,
-        scanned_pull_request_count=pull_request_count,
+        scanned_issue_count=len(issue_ids),
+        scanned_pull_request_count=len(pull_request_ids),
         limitations=discovery.development_limitations,
     )
+    audit.coverage.issue_ids = tuple(issue_ids)
+    audit.coverage.pull_request_ids = tuple(pull_request_ids)
+    return audit
+
+
+def _dedupe_rank(finding: AuditFinding) -> tuple[bool, int]:
+    """Prefer the scan of a board the item is actually on, then fewer missing fields."""
+    return (finding.project_item_id is None, len(finding.missing_fields))
+
+
+def combine_audits(audits: list[AuditResult]) -> AuditResult:
+    """Count each audited issue or PR once, preserving first-seen finding order."""
+    if not audits:
+        raise ValueError(
+            "no projects discovered; set GITHUB_PROJECT_NUMBERS or GITHUB_INCLUDE_ALL_PROJECTS=true"
+        )
+    if len(audits) == 1:
+        return audits[0]
+    issue_ids: set[str] = set()
+    pull_request_ids: set[str] = set()
+    lower_bound = False
+    best: dict[tuple[str, str, int], AuditFinding] = {}
+    for audit in audits:
+        coverage = audit.coverage
+        issue_ids.update(coverage.issue_ids)
+        pull_request_ids.update(coverage.pull_request_ids)
+        if (
+            coverage.lower_bound
+            or audit.scanned_issue_count != len(coverage.issue_ids)
+            or audit.scanned_pull_request_count != len(coverage.pull_request_ids)
+        ):
+            lower_bound = True
+        for finding in audit.findings:
+            key = (finding.repository, finding.item_type, finding.number)
+            existing = best.get(key)
+            if existing is None or _dedupe_rank(finding) < _dedupe_rank(existing):
+                best[key] = finding
+    issues = len(issue_ids)
+    prs = len(pull_request_ids)
+    # Saved reports omit full coverage, but each distinct finding proves an item was scanned.
+    if lower_bound:
+        flagged_issues = sum(f.item_type == "issue" for f in best.values())
+        flagged_prs = len(best) - flagged_issues
+        issues = max(issues, flagged_issues, max(audit.scanned_issue_count for audit in audits))
+        prs = max(prs, flagged_prs, max(audit.scanned_pull_request_count for audit in audits))
+    merged = AuditResult(
+        organization=audits[0].organization,
+        repositories=sorted({repository for audit in audits for repository in audit.repositories}),
+        findings=list(best.values()),
+        scanned_issue_count=issues,
+        scanned_pull_request_count=prs,
+        limitations=sorted({limitation for audit in audits for limitation in audit.limitations}),
+    )
+    merged.coverage.issue_ids = tuple(issue_ids)
+    merged.coverage.pull_request_ids = tuple(pull_request_ids)
+    merged.coverage.lower_bound = lower_bound
+    return merged
 
 
 def _search_items(

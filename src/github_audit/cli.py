@@ -12,7 +12,7 @@ from github_audit.discovery import discover_all, discover_repositories
 from github_audit.github_client import GitHubClient, GitHubError
 from github_audit.llm_evaluator import suggest_for_finding
 from github_audit.logging import configure_logging
-from github_audit.models import ApplyResult, AuditFinding, AuditResult, ProjectItem
+from github_audit.models import ApplyResult, AuditResult, ProjectItem
 from github_audit.project_fields import search_items
 from github_audit.report import (
     apply_text,
@@ -25,7 +25,7 @@ from github_audit.report import (
     write_csv,
     write_markdown,
 )
-from github_audit.scanner import build_my_work, scan_all
+from github_audit.scanner import build_my_work, combine_audits, scan_all
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -175,47 +175,18 @@ def add_suggestions(audit: AuditResult, settings: Settings) -> None:
         finding.llm_suggestion = suggest_for_finding(finding, settings)
 
 
-def _dedupe_rank(finding: AuditFinding) -> tuple[bool, int]:
-    """Prefer the scan of a board the item is actually on, then fewer missing fields."""
-    return (finding.project_item_id is None, len(finding.missing_fields))
-
-
 def merge_audits(audits: list[AuditResult]) -> AuditResult:
-    if not audits:
-        msg = (
-            "no projects discovered; set GITHUB_PROJECT_NUMBERS or GITHUB_INCLUDE_ALL_PROJECTS=true"
+    merged = combine_audits(audits)
+    if len(audits) > 1:
+        merged.findings.sort(
+            key=lambda item: (
+                item.project_number or 0,
+                item.repository,
+                item.item_type,
+                item.number,
+            )
         )
-        raise ValueError(msg)
-    if len(audits) == 1:
-        return audits[0]
-    # Every project scan sees the same searched items, so an item on none of the
-    # scanned boards would produce one identical finding per project.
-    best: dict[tuple[str, str, int], AuditFinding] = {}
-    for audit in audits:
-        for finding in audit.findings:
-            key = (finding.repository, finding.item_type, finding.number)
-            existing = best.get(key)
-            if existing is None or _dedupe_rank(finding) < _dedupe_rank(existing):
-                best[key] = finding
-    findings = sorted(
-        best.values(),
-        key=lambda item: (
-            item.project_number or 0,
-            item.repository,
-            item.item_type,
-            item.number,
-        ),
-    )
-    return AuditResult(
-        organization=audits[0].organization,
-        repositories=sorted({repository for audit in audits for repository in audit.repositories}),
-        findings=findings,
-        # each per-project scan iterates the same search results, so summing
-        # would count every item once per project
-        scanned_issue_count=max(audit.scanned_issue_count for audit in audits),
-        scanned_pull_request_count=max(audit.scanned_pull_request_count for audit in audits),
-        limitations=sorted({limitation for audit in audits for limitation in audit.limitations}),
-    )
+    return merged
 
 
 if __name__ == "__main__":

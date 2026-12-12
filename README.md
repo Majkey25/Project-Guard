@@ -58,6 +58,18 @@ Streamlit's own usage statistics are switched off, and the app binds to `localho
 - One project, many projects, or all projects in an organization.
 - One repo, many repos, or all organization repos.
 
+The dashboard and CLI count each audited issue and pull request once across
+projects. Only items that fail a check appear in the findings.
+
+In the repository allowlist, `repo` and `org/repo` select the same repository
+in the configured organization. The dashboard reuses the repository list
+when it scans both items and branches.
+
+The dashboard marks a branch stale when it has no open pull request and its
+last commit is at least the selected number of calendar days old. If a branch
+refresh fails, the dashboard keeps the last successful branch report for the
+same scope. Check the scan time before using it.
+
 ## Offline Export
 
 Both tabs offer **🌐 Save offline HTML report…** — a single self-contained `.html`
@@ -215,6 +227,10 @@ Click **💾 Save settings to .env** (above Run Scan) to write all current sideb
 ## AI Assistant
 
 The AI panel opens via the **AI** button in the top-right corner of the page.
+
+In the dashboard, send `run scan` to run the same checks as **▶ Run Scan**.
+If you select only **Branches**, you can leave the project numbers blank.
+The HTTP API treats `run scan` as a regular chat message.
 
 ### Local — no API key needed
 

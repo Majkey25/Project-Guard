@@ -20,6 +20,9 @@ from github_audit.models import (
     MyWorkResult,
 )
 
+EMPTY_SCAN_MESSAGE = "No issues or pull requests were audited. Check the scan scope and filters."
+MULTI_PROJECT_NOTE = "Each issue and pull request counts once across projects."
+
 _CSV_FORMULA_PREFIXES = frozenset(
     ("=", "+", "-", "@", "\t", "\r", "\n", "\uff1d", "\uff0b", "\uff0d", "\uff20")
 )
@@ -63,6 +66,16 @@ def discovery_text(discovery: DiscoveryResult) -> str:
     return "\n".join(lines)
 
 
+def _scan_note(audit: AuditResult) -> str:
+    if not audit.scanned_issue_count and not audit.scanned_pull_request_count:
+        return EMPTY_SCAN_MESSAGE
+    if audit.project_number is not None:
+        return ""
+    if audit.coverage.lower_bound:
+        return "Scan totals are lower bounds because the reports omit item IDs."
+    return MULTI_PROJECT_NOTE
+
+
 def audit_text(audit: AuditResult) -> str:
     project_info = (
         f"Project #{audit.project_number}: {audit.project_title}"
@@ -81,8 +94,11 @@ def audit_text(audit: AuditResult) -> str:
             f"Findings: {len(audit.findings)}"
         ),
     ]
+    if note := _scan_note(audit):
+        lines.append(note)
     if not audit.findings:
-        lines += ["", "No findings."]
+        if audit.scanned_issue_count or audit.scanned_pull_request_count:
+            lines += ["", "No findings."]
     else:
         current_repo = ""
         for finding in audit.findings:
@@ -165,8 +181,10 @@ def write_markdown(path: Path, audit: AuditResult) -> None:
         f"- Scanned issues: {audit.scanned_issue_count}",
         f"- Scanned PRs: {audit.scanned_pull_request_count}",
         f"- Findings: {len(audit.findings)}",
-        "",
     ]
+    if note := _scan_note(audit):
+        lines.append(f"- {note}")
+    lines.append("")
     current_repo = ""
     for finding in audit.findings:
         if finding.repository != current_repo:
