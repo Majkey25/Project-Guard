@@ -70,6 +70,23 @@ last commit is at least the selected number of calendar days old. If a branch
 refresh fails, the dashboard keeps the last successful branch report for the
 same scope. Check the scan time before using it.
 
+## From a finding to an edit
+
+Suppose a project item has no estimate. The scanner can flag it even when the account can only read the project. Choosing an estimate and applying it are separate operations.
+
+```mermaid
+flowchart TD
+    Scan["Scan the selected scope"] --> Rules["Evaluate project fields"]
+    Rules --> Report["Report missing estimate"]
+    Report --> CLI["CLI suggestion or offline report"]
+    Report --> Draft["Dashboard or API preview"]
+    Draft --> Check{"Writes enabled and preview confirmed?"}
+    Check -->|No| Hold["Leave GitHub unchanged"]
+    Check -->|Yes| Attempt["Attempt the authorized update"]
+```
+
+Check the item, field and proposed value together. After a scope change, run the scan again and review a fresh preview. The [rules](src/github_audit/rules.py) identify findings. The [applier](src/github_audit/applier.py) handles writes and reports skipped changes.
+
 ## Offline Export
 
 Both tabs offer **🌐 Save offline HTML report…** — a single self-contained `.html`
