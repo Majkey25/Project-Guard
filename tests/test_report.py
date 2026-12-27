@@ -13,12 +13,12 @@ def test_markdown_preserves_scan_limitations_as_text(tmp_path: Path) -> None:
         findings=[],
         scanned_issue_count=1,
         scanned_pull_request_count=0,
-        limitations=["Incomplete <list>\n# next", "Missing labels"],
+        limitations=["Can't read <list>\n# next", "Missing labels"],
     )
     path = tmp_path / "report.md"
     write_markdown(path, audit)
     report = path.read_text(encoding="utf-8")
-    assert r"- Limitation: Incomplete &lt;list&gt; \# next" in report
+    assert r"- Limitation: Can't read &lt;list&gt; \# next" in report
     assert "- Limitation: Missing labels" in report
     assert "- Scanned issues: 1" in report
 

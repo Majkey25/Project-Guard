@@ -165,7 +165,9 @@ def apply_text(result: ApplyResult) -> str:
 
 
 def _markdown_text(value: str) -> str:
-    return re.sub(r"([\\`*_{}\[\]()#+!|])", r"\\\1", escape(" ".join(value.splitlines())))
+    return re.sub(
+        r"([\\`*_{}\[\]()#+!|])", r"\\\1", escape(" ".join(value.splitlines()), quote=False)
+    )
 
 
 def write_markdown(path: Path, audit: AuditResult) -> None:
