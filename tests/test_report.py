@@ -1,7 +1,26 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from github_audit.models import AuditFinding, AuditResult, LLMSuggestion
-from github_audit.report import audit_text, to_json
+from github_audit.report import audit_text, to_json, write_markdown
+
+
+def test_markdown_preserves_scan_limitations_as_text(tmp_path: Path) -> None:
+    audit = AuditResult(
+        organization="example",
+        repositories=["example/demo"],
+        findings=[],
+        scanned_issue_count=1,
+        scanned_pull_request_count=0,
+        limitations=["Incomplete <list>\n# next", "Missing labels"],
+    )
+    path = tmp_path / "report.md"
+    write_markdown(path, audit)
+    report = path.read_text(encoding="utf-8")
+    assert r"- Limitation: Incomplete &lt;list&gt; \# next" in report
+    assert "- Limitation: Missing labels" in report
+    assert "- Scanned issues: 1" in report
 
 
 def test_report_text_groups_core_counts() -> None:

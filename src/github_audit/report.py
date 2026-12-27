@@ -184,6 +184,7 @@ def write_markdown(path: Path, audit: AuditResult) -> None:
     ]
     if note := _scan_note(audit):
         lines.append(f"- {note}")
+    lines.extend(f"- Limitation: {_markdown_text(limit)}" for limit in audit.limitations)
     lines.append("")
     current_repo = ""
     for finding in audit.findings:
