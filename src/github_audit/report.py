@@ -165,7 +165,9 @@ def apply_text(result: ApplyResult) -> str:
 
 
 def _markdown_text(value: str) -> str:
-    return re.sub(r"([\\`*_{}\[\]()#+!|])", r"\\\1", escape(" ".join(value.splitlines())))
+    return re.sub(
+        r"([\\`*_{}\[\]()#+!|])", r"\\\1", escape(" ".join(value.splitlines()), quote=False)
+    )
 
 
 def write_markdown(path: Path, audit: AuditResult) -> None:
@@ -184,6 +186,7 @@ def write_markdown(path: Path, audit: AuditResult) -> None:
     ]
     if note := _scan_note(audit):
         lines.append(f"- {note}")
+    lines.extend(f"- Limitation: {_markdown_text(limit)}" for limit in audit.limitations)
     lines.append("")
     current_repo = ""
     for finding in audit.findings:
