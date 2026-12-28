@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +30,8 @@ def test_cli_startup_skips_optional_runtimes() -> None:
             "build_parser().parse_args(['scan']); "
             "assert not {'pydantic_ai', 'playwright'}.intersection(sys.modules)",
         ],
+        # The dotenv fixture changes cwd. Keep it isolated even with a relative PYTHONPATH.
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
         check=True,
     )
 
