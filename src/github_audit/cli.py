@@ -6,11 +6,9 @@ from io import TextIOWrapper
 from pathlib import Path
 
 from github_audit.applier import build_apply_plan, describe_changes
-from github_audit.browser_scan import BrowserSettings, run_browser_scan
 from github_audit.config import Settings, load_settings
 from github_audit.discovery import discover_all, discover_repositories
 from github_audit.github_client import GitHubClient, GitHubError
-from github_audit.llm_evaluator import suggest_for_finding
 from github_audit.logging import configure_logging
 from github_audit.models import ApplyResult, AuditResult, ProjectItem
 from github_audit.project_fields import search_items
@@ -74,6 +72,8 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(bool(args.verbose))
     try:
         if args.command == "browser-scan":
+            from github_audit.browser_scan import BrowserSettings, run_browser_scan
+
             result = run_browser_scan(
                 BrowserSettings(),
                 project_url=args.project_url,
@@ -171,6 +171,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def add_suggestions(audit: AuditResult, settings: Settings) -> None:
+    if not audit.findings:
+        return
+    from github_audit.llm_evaluator import suggest_for_finding
+
     for finding in audit.findings:
         finding.llm_suggestion = suggest_for_finding(finding, settings)
 

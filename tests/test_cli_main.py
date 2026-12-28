@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -15,6 +18,22 @@ from github_audit.models import (
     LLMSuggestion,
     ProjectFieldDefinition,
 )
+
+
+def test_cli_startup_skips_optional_runtimes() -> None:
+    # Other tests import these libraries during collection. Check a fresh CLI process.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from github_audit.cli import build_parser; "
+            "build_parser().parse_args(['scan']); "
+            "assert not {'pydantic_ai', 'playwright'}.intersection(sys.modules)",
+        ],
+        # The dotenv fixture changes cwd. Keep it isolated even with a relative PYTHONPATH.
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+        check=True,
+    )
 
 
 def _settings_mock() -> MagicMock:
@@ -208,7 +227,7 @@ def test_cli_suggest_exits_zero() -> None:
         patch("github_audit.cli.search_items", return_value=[]),
         patch("github_audit.cli.discover_all", return_value=[_discovery()]),
         patch("github_audit.cli.scan_all", return_value=[_audit(1)]),
-        patch("github_audit.cli.suggest_for_finding", return_value=suggestion),
+        patch("github_audit.llm_evaluator.suggest_for_finding", return_value=suggestion),
     ):
         code = main(["suggest"])
     assert code == 0
@@ -222,7 +241,10 @@ def test_cli_suggest_llm_error_returns_two() -> None:
         patch("github_audit.cli.search_items", return_value=[]),
         patch("github_audit.cli.discover_all", return_value=[_discovery()]),
         patch("github_audit.cli.scan_all", return_value=[_audit(1)]),
-        patch("github_audit.cli.suggest_for_finding", side_effect=ValueError("LLM_ENABLED=false")),
+        patch(
+            "github_audit.llm_evaluator.suggest_for_finding",
+            side_effect=ValueError("LLM_ENABLED=false"),
+        ),
     ):
         code = main(["suggest"])
     assert code == 2
@@ -250,7 +272,7 @@ def test_cli_apply_only_previews_model_values(
         patch("github_audit.cli.search_items", return_value=[]),
         patch("github_audit.cli.discover_all", return_value=[_discovery()]),
         patch("github_audit.cli.scan_all", return_value=[audit]),
-        patch("github_audit.cli.suggest_for_finding", return_value=suggestion),
+        patch("github_audit.llm_evaluator.suggest_for_finding", return_value=suggestion),
     ):
         assert main(args) == 0
     client.return_value.__enter__.return_value.graphql.assert_not_called()
@@ -280,7 +302,10 @@ def test_cli_apply_dry_run_exits_zero() -> None:
         patch("github_audit.cli.search_items", return_value=[]),
         patch("github_audit.cli.discover_all", return_value=[_discovery()]),
         patch("github_audit.cli.scan_all", return_value=[_audit(0)]),
-        patch("github_audit.cli.suggest_for_finding", side_effect=ValueError("LLM_ENABLED=false")),
+        patch(
+            "github_audit.llm_evaluator.suggest_for_finding",
+            side_effect=ValueError("LLM_ENABLED=false"),
+        ),
     ):
         code = main(["apply", "--dry-run"])
     assert code == 0
@@ -328,7 +353,7 @@ def test_cli_browser_scan_exits_zero() -> None:
         findings=[],
         missing_headers=[],
     )
-    with patch("github_audit.cli.run_browser_scan", return_value=result):
+    with patch("github_audit.browser_scan.run_browser_scan", return_value=result):
         code = main(["browser-scan"])
     assert code == 0
 
@@ -345,7 +370,10 @@ def test_cli_browser_scan_json_flag() -> None:
         missing_headers=[],
     )
     buf = StringIO()
-    with patch("github_audit.cli.run_browser_scan", return_value=result), patch("sys.stdout", buf):
+    with (
+        patch("github_audit.browser_scan.run_browser_scan", return_value=result),
+        patch("sys.stdout", buf),
+    ):
         main(["browser-scan", "--json"])
     parsed = json.loads(buf.getvalue())
     assert "findings" in parsed
