@@ -29,34 +29,72 @@ def scan_all(
     project_items_by_number: Mapping[int, list[ProjectItem]] | None = None,
 ) -> list[AuditResult]:
     """Reuse only items captured during this operation with the same client and settings."""
+    return _scan_boards(
+        client, settings, discoveries, searched_items, project_items_by_number, combined_only=False
+    )
+
+
+def scan_combined(
+    client: GitHubClient,
+    settings: Settings,
+    discoveries: list[DiscoveryResult],
+    searched_items: list[GitHubContent],
+    *,
+    project_items_by_number: Mapping[int, list[ProjectItem]] | None,
+) -> AuditResult:
+    """Scan for a single report without building duplicate off-board findings."""
+    audits = _scan_boards(
+        client, settings, discoveries, searched_items, project_items_by_number, combined_only=True
+    )
+    return combine_audits(audits)
+
+
+def _scan_boards(
+    client: GitHubClient,
+    settings: Settings,
+    discoveries: list[DiscoveryResult],
+    searched_items: list[GitHubContent] | None,
+    project_items_by_number: Mapping[int, list[ProjectItem]] | None,
+    *,
+    combined_only: bool,
+) -> list[AuditResult]:
     if not discoveries:
         return []
     if searched_items is None:
         searched_items = _search_items(client, settings, discoveries[0].repositories)
     items_by_number = dict(project_items_by_number or {})
-    known_project_content_ids: set[str] | None = None
     if settings.require_project_item and len(discoveries) > 1:
         for discovery in discoveries:
             if discovery.project_number not in items_by_number:
                 items_by_number[discovery.project_number] = fetch_project_items(
                     client, settings.github_org, discovery.project_number
                 )
-        known_project_content_ids = {
+
+    # Optional membership must not trigger extra reads to complete a partial handoff.
+    can_share = combined_only and all(d.project_number in items_by_number for d in discoveries)
+    board_content_ids: set[str] | None = None
+    if len(discoveries) > 1 and (settings.require_project_item or can_share):
+        board_content_ids = {
             item.content_id
             for discovery in discoveries
             for item in items_by_number[discovery.project_number]
             if item.content_id is not None
         }
+    later_search = searched_items
+    if can_share and board_content_ids is not None:
+        # Items on no board get identical checks everywhere. The first board wins
+        # every tie and already supplies their coverage, even without a finding.
+        later_search = [item for item in searched_items if item.id in board_content_ids]
     return [
         scan(
             client,
             settings,
             discovery,
-            searched_items,
+            searched_items if index == 0 else later_search,
             project_items=items_by_number.get(discovery.project_number),
-            known_project_content_ids=known_project_content_ids,
+            known_project_content_ids=board_content_ids if settings.require_project_item else None,
         )
-        for discovery in discoveries
+        for index, discovery in enumerate(discoveries)
     ]
 
 
