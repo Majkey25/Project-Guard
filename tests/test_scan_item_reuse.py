@@ -129,6 +129,24 @@ def test_missing_handoff_project_still_fetches_and_unselected_items_do_not_count
     assert set(handoff) == {1, 999}
 
 
+def test_cli_combined_scan_sorts_findings_by_project(capsys: pytest.CaptureFixture[str]) -> None:
+    with (
+        patch("github_audit.cli.load_settings", return_value=_settings(numbers="2,1")),
+        patch("github_audit.cli.GitHubClient"),
+        patch("github_audit.cli.discover_repositories", return_value=["probe-org/fixture"]),
+        patch("github_audit.cli.search_items", return_value=[]),
+        patch("github_audit.discovery.probe_branch_links", return_value=(True, "ok")),
+        patch(
+            "github_audit.discovery.fetch_project_fields", side_effect=[_project(2), _project(1)]
+        ),
+        patch("github_audit.discovery.fetch_project_items", side_effect=[[_item(7)], [_item(9)]]),
+    ):
+        assert main(["scan", "--json"]) == 0
+
+    findings = json.loads(capsys.readouterr().out)["findings"]
+    assert [(f["project_number"], f["number"]) for f in findings] == [(1, 9), (2, 7)]
+
+
 def test_cli_counts_distinct_audited_content_across_boards(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

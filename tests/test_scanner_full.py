@@ -293,6 +293,23 @@ def test_combined_scan_checks_off_board_items_once_and_keeps_board_ties(required
     assert checked.count(1) == (2 if required else 3)
 
 
+def test_combined_scan_fetches_missing_board_once_with_optional_membership() -> None:
+    client = MagicMock()
+    settings = _settings(require_project_item=False)
+    discoveries = [_discovery(project_number=n) for n in (1, 2)]
+    pages: dict[int, list[ProjectItem]] = {1: []}
+    with patch(
+        "github_audit.scanner.fetch_project_items", return_value=[_project_item(has_estimate=False)]
+    ) as fetched:
+        audit = scan_combined(
+            client, settings, discoveries, [_issue()], project_items_by_number=pages
+        )
+
+    fetched.assert_called_once_with(client, settings.github_org, 2)
+    assert [(f.project_number, f.missing_fields) for f in audit.findings] == [(2, ["Estimate"])]
+    assert pages == {1: []}
+
+
 def test_scan_all_runs_once_per_discovery() -> None:
     discoveries = [_discovery(), _discovery()]
     issue = _issue()

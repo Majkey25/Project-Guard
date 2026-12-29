@@ -71,7 +71,11 @@ def _scan_boards(
                 )
 
     # Optional membership must not trigger extra reads to complete a partial handoff.
-    can_share = combined_only and all(d.project_number in items_by_number for d in discoveries)
+    can_share = (
+        combined_only
+        and bool(searched_items)
+        and all(d.project_number in items_by_number for d in discoveries)
+    )
     board_content_ids: set[str] | None = None
     if len(discoveries) > 1 and (settings.require_project_item or can_share):
         board_content_ids = {
