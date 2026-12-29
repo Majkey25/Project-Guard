@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime
 
 from github_audit.config import Settings
@@ -63,6 +63,7 @@ def _scan_boards(
     if searched_items is None:
         searched_items = _search_items(client, settings, discoveries[0].repositories)
     items_by_number = dict(project_items_by_number or {})
+    board_content_ids: set[str] | None = None
     if settings.require_project_item and len(discoveries) > 1:
         for discovery in discoveries:
             if discovery.project_number not in items_by_number:
@@ -70,14 +71,6 @@ def _scan_boards(
                     client, settings.github_org, discovery.project_number
                 )
 
-    # Optional membership must not trigger extra reads to complete a partial handoff.
-    can_share = (
-        combined_only
-        and bool(searched_items)
-        and all(d.project_number in items_by_number for d in discoveries)
-    )
-    board_content_ids: set[str] | None = None
-    if len(discoveries) > 1 and (settings.require_project_item or can_share):
         board_content_ids = {
             item.content_id
             for discovery in discoveries
@@ -85,10 +78,15 @@ def _scan_boards(
             if item.content_id is not None
         }
     later_search = searched_items
-    if can_share and board_content_ids is not None:
+    if combined_only and searched_items and len(discoveries) > 1:
         # Items on no board get identical checks everywhere. The first board wins
         # every tie and already supplies their coverage, even without a finding.
-        later_search = [item for item in searched_items if item.id in board_content_ids]
+        if board_content_ids is not None:
+            later_search = [item for item in searched_items if item.id in board_content_ids]
+        elif all(d.project_number in items_by_number for d in discoveries):
+            later_search = _search_hits_on_boards(
+                searched_items, (items_by_number[d.project_number] for d in discoveries)
+            )
     return [
         scan(
             client,
@@ -96,10 +94,24 @@ def _scan_boards(
             discovery,
             searched_items if index == 0 else later_search,
             project_items=items_by_number.get(discovery.project_number),
-            known_project_content_ids=board_content_ids if settings.require_project_item else None,
+            known_project_content_ids=board_content_ids,
         )
         for index, discovery in enumerate(discoveries)
     ]
+
+
+def _search_hits_on_boards(
+    searched_items: list[GitHubContent], boards: Iterable[list[ProjectItem]]
+) -> list[GitHubContent]:
+    # Optional membership needs only the search IDs, even when boards are much larger.
+    off_board_ids = {item.id for item in searched_items}
+    for items in boards:
+        for item in items:
+            if item.content_id is not None:
+                off_board_ids.discard(item.content_id)
+        if not off_board_ids:
+            return searched_items
+    return [item for item in searched_items if item.id not in off_board_ids]
 
 
 def scan(

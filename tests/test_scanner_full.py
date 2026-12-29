@@ -293,6 +293,25 @@ def test_combined_scan_checks_off_board_items_once_and_keeps_board_ties(required
     assert checked.count(1) == (2 if required else 3)
 
 
+@pytest.mark.parametrize("with_hit", [False, True])
+def test_optional_combined_scan_ignores_unselected_boards_and_repositories(with_hit: bool) -> None:
+    settings = _settings(require_project_item=False, require_development_link=True)
+    discoveries = [_discovery(project_number=n) for n in (1, 2)]
+    unrelated = _project_item("I_2")
+    unrelated.repository = "OKsystem/other"
+    pages = {1: [unrelated], 2: [], 3: [_project_item("I_1")]}
+    searched: list[GitHubContent] = [_issue(1)] if with_hit else []
+
+    with patch("github_audit.scanner.evaluate_item", wraps=evaluate_item) as evaluate:
+        audit = scan_combined(
+            MagicMock(), settings, discoveries, searched, project_items_by_number=pages
+        )
+
+    assert evaluate.call_count == len(searched)
+    assert audit.coverage.issue_ids == tuple(item.id for item in searched)
+    assert [f.project_number for f in audit.findings] == ([1] if with_hit else [])
+
+
 def test_combined_scan_fetches_missing_board_once_with_optional_membership() -> None:
     client = MagicMock()
     settings = _settings(require_project_item=False)
