@@ -1,0 +1,82 @@
+name: Dependency review summary
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: dependency-summary-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  context:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository_owner == 'Majkey25' &&
+      github.event.repository.archived == false &&
+      github.event.repository.name != 'SumRead' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ github.token }}
+
+      - name: Summarize verified updates
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          DEPENDENCIES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const event = context.payload.pull_request;
+            if (context.eventName !== 'pull_request' || owner !== 'Majkey25' || repo === 'SumRead' || !event) return;
+            const args = { owner, repo, pull_number: event.number };
+            const { data: repository } = await github.rest.repos.get({ owner, repo });
+            const { data: pr } = await github.rest.pulls.get(args);
+            if (repository.archived || pr.state !== 'open' || pr.head.sha !== event.head.sha ||
+                pr.user.login !== 'dependabot[bot]' || pr.head.repo?.full_name !== `${owner}/${repo}` ||
+                pr.base.repo?.full_name !== `${owner}/${repo}` || pr.base.ref !== repository.default_branch) return;
+            const dependencies = JSON.parse(process.env.DEPENDENCIES || 'null');
+            if (!Array.isArray(dependencies) || !dependencies.length || dependencies.length > 100 ||
+                dependencies.some(item => !item || typeof item.dependencyName !== 'string' || !item.dependencyName)) {
+              throw new Error('Missing or oversized dependency metadata.');
+            }
+            // fetch-metadata v3.1.0 verifies only commits[0]. Independently verify the complete list.
+            const commits = await github.paginate(github.rest.pulls.listCommits, { ...args, per_page: 100 });
+            if (!commits.length || commits.length !== pr.commits || commits.at(-1).sha !== pr.head.sha ||
+                commits.some(item => item.author?.login !== 'dependabot[bot]' || item.commit.verification?.verified !== true)) {
+              throw new Error('Every commit must be signed, verified and authored by Dependabot.');
+            }
+            const { data: files } = await github.rest.pulls.listFiles({ ...args, per_page: 100 });
+            const metadata = dependencies.map(({ dependencyName, prevVersion, newVersion, updateType,
+              dependencyType, packageEcosystem, directory, maintainerChanges }) =>
+              ({ dependencyName, prevVersion, newVersion, updateType, dependencyType, packageEcosystem,
+                directory, maintainerChanges }));
+            // Keep untrusted upstream names and paths out of Markdown and HTML.
+            const pre = value => '<pre>' + JSON.stringify(value, null, 2).replace(/[&<>]/g,
+              c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]) + '</pre>';
+            const url = 'https://github.com/' + owner + '/' + repo + '/pull/' + pr.number;
+            const report = [
+              '### Dependency review',
+              'Verified Dependabot head ' + pr.head.sha + '. Metadata covers the first commit.',
+              pre(metadata),
+              '#### Changed files (first 100)',
+              pre(files.map(file => file.filename)),
+              '[Review release notes and changelogs in the pull request](' + url + ') · ' +
+                '[Inspect the full diff](' + url + '/files) · [Check live CI results](' + url + '/checks)',
+              'Check runtime compatibility, install scripts and transitive changes. Verify the affected flows.',
+              'This report does not approve, merge or deploy the update.'
+            ].join('\n\n');
+            const { data: latest } = await github.rest.pulls.get(args);
+            if (latest.state !== 'open' || latest.head.sha !== pr.head.sha || latest.base.ref !== pr.base.ref) return;
+            await core.summary.addRaw(report).write();
