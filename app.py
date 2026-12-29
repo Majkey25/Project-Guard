@@ -40,7 +40,7 @@ from github_audit.project_fields import (
     search_items,
 )
 from github_audit.report import EMPTY_SCAN_MESSAGE, MULTI_PROJECT_NOTE
-from github_audit.scanner import combine_audits, parse_github_date, scan_all
+from github_audit.scanner import parse_github_date, scan_combined
 
 st.set_page_config(page_title="GitHub Audit", page_icon="🔍", layout="wide")
 
@@ -750,7 +750,7 @@ def _run_item_scan() -> list[str] | None:
                 st.session_state.error = "No projects discovered. Check the project scan scope."
                 _clear_scan_results()
                 return repositories
-            results = scan_all(
+            audit = scan_combined(
                 client, settings, discoveries, searched_items, project_items_by_number=project_items
             )
     except GitHubError as exc:
@@ -759,7 +759,6 @@ def _run_item_scan() -> list[str] | None:
         _clear_scan_results()
         return repositories
 
-    audit = combine_audits(results)
     rows: list[FindingRow] = []
     findings_by_key: dict[tuple[str, str, int], AuditFinding] = {}
     for f in audit.findings:

@@ -2,17 +2,27 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from github_audit.config import Settings
 from github_audit.models import (
     AuditResult,
     DiscoveryResult,
+    GitHubContent,
     GitHubIssue,
     GitHubPullRequest,
     ProjectFieldDefinition,
     ProjectFieldValue,
     ProjectItem,
 )
-from github_audit.scanner import content_from_project_item, scan, scan_all
+from github_audit.rules import evaluate_item
+from github_audit.scanner import (
+    combine_audits,
+    content_from_project_item,
+    scan,
+    scan_all,
+    scan_combined,
+)
 
 
 def _settings(**overrides: object) -> Settings:
@@ -254,6 +264,69 @@ def test_scan_result_inherits_limitations() -> None:
 def test_scan_all_returns_empty_for_no_discoveries() -> None:
     result = scan_all(MagicMock(), _settings(), [])
     assert result == []
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_combined_scan_checks_off_board_items_once_and_keeps_board_ties(required: bool) -> None:
+    client = MagicMock()
+    settings = _settings(require_project_item=required, require_development_link=True)
+    discoveries = [_discovery(project_number=n) for n in (3, 2, 1)]
+    shared = _project_item(has_estimate=False)
+    pages = {3: [], 2: [shared], 1: [shared.model_copy(update={"id": "other"})]}
+    searched: list[GitHubContent] = [
+        _issue(2),
+        _issue(1),
+        _issue(2, updated_at="2026-03-05T05:10:00Z"),
+    ]
+    audits = scan_all(client, settings, discoveries, searched, project_items_by_number=pages)
+    assert [len(audit.findings) for audit in audits] == [1 if required else 2, 2, 2]
+
+    with patch("github_audit.scanner.evaluate_item", wraps=evaluate_item) as evaluate:
+        combined = scan_combined(
+            client, settings, discoveries, searched, project_items_by_number=pages
+        )
+
+    assert combined == combine_audits(audits)
+    assert [f.project_number for f in combined.findings] == ([3, 2] if required else [2, 3])
+    checked = [call.args[0].number for call in evaluate.call_args_list]
+    assert checked.count(2) == 1
+    assert checked.count(1) == (2 if required else 3)
+
+
+@pytest.mark.parametrize("with_hit", [False, True])
+def test_optional_combined_scan_ignores_unselected_boards_and_repositories(with_hit: bool) -> None:
+    settings = _settings(require_project_item=False, require_development_link=True)
+    discoveries = [_discovery(project_number=n) for n in (1, 2)]
+    unrelated = _project_item("I_2")
+    unrelated.repository = "OKsystem/other"
+    pages = {1: [unrelated], 2: [], 3: [_project_item("I_1")]}
+    searched: list[GitHubContent] = [_issue(1)] if with_hit else []
+
+    with patch("github_audit.scanner.evaluate_item", wraps=evaluate_item) as evaluate:
+        audit = scan_combined(
+            MagicMock(), settings, discoveries, searched, project_items_by_number=pages
+        )
+
+    assert evaluate.call_count == len(searched)
+    assert audit.coverage.issue_ids == tuple(item.id for item in searched)
+    assert [f.project_number for f in audit.findings] == ([1] if with_hit else [])
+
+
+def test_combined_scan_fetches_missing_board_once_with_optional_membership() -> None:
+    client = MagicMock()
+    settings = _settings(require_project_item=False)
+    discoveries = [_discovery(project_number=n) for n in (1, 2)]
+    pages: dict[int, list[ProjectItem]] = {1: []}
+    with patch(
+        "github_audit.scanner.fetch_project_items", return_value=[_project_item(has_estimate=False)]
+    ) as fetched:
+        audit = scan_combined(
+            client, settings, discoveries, [_issue()], project_items_by_number=pages
+        )
+
+    fetched.assert_called_once_with(client, settings.github_org, 2)
+    assert [(f.project_number, f.missing_fields) for f in audit.findings] == [(2, ["Estimate"])]
+    assert pages == {1: []}
 
 
 def test_scan_all_runs_once_per_discovery() -> None:

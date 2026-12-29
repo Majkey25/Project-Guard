@@ -23,7 +23,7 @@ from github_audit.report import (
     write_csv,
     write_markdown,
 )
-from github_audit.scanner import build_my_work, combine_audits, scan_all
+from github_audit.scanner import build_my_work, combine_audits, scan_all, scan_combined
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -130,10 +130,24 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "apply" and len(discoveries) != 1:
                 msg = "apply supports one project; set GITHUB_PROJECT_NUMBER to one project number"
                 raise ValueError(msg)
-            audits = scan_all(
-                client, settings, discoveries, searched_items, project_items_by_number=project_items
-            )
-            audit = merge_audits(audits)
+            if args.command == "scan" and len(discoveries) > 1:
+                audit = scan_combined(
+                    client,
+                    settings,
+                    discoveries,
+                    searched_items,
+                    project_items_by_number=project_items,
+                )
+                _sort_by_project(audit)
+            else:
+                audits = scan_all(
+                    client,
+                    settings,
+                    discoveries,
+                    searched_items,
+                    project_items_by_number=project_items,
+                )
+                audit = merge_audits(audits)
             if args.command == "scan":
                 if args.markdown:
                     write_markdown(args.markdown, audit)
@@ -182,15 +196,14 @@ def add_suggestions(audit: AuditResult, settings: Settings) -> None:
 def merge_audits(audits: list[AuditResult]) -> AuditResult:
     merged = combine_audits(audits)
     if len(audits) > 1:
-        merged.findings.sort(
-            key=lambda item: (
-                item.project_number or 0,
-                item.repository,
-                item.item_type,
-                item.number,
-            )
-        )
+        _sort_by_project(merged)
     return merged
+
+
+def _sort_by_project(audit: AuditResult) -> None:
+    audit.findings.sort(
+        key=lambda item: (item.project_number or 0, item.repository, item.item_type, item.number)
+    )
 
 
 if __name__ == "__main__":
