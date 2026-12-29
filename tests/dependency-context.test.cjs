@@ -3,7 +3,7 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const test = require('node:test');
 
-const workflows = ['dependency-context.yml', 'dependency-patch-merge.yml'].map(name =>
+const workflows = ['dependency-context.yml', 'dependency-patch-merge.yml', 'dependency-summary.yml'].map(name =>
   readFileSync(join(__dirname, '../.github/workflows', name), 'utf8').replace(/\r\n/g, '\n'));
 const scripts = workflows.map(workflow => workflow.split('          script: |\n')[1]
   .split('\n').map(line => line.startsWith('            ') ? line.slice(12) : line).join('\n'));
@@ -157,7 +157,8 @@ async function execute(state) {
     repo: { owner: state.owner ?? 'Majkey25', repo: state.repo }, runId: 123,
     payload: { pull_request: { ...clone(state.pr), body: state.eventBody ?? state.pr.body,
       head: { sha: state.eventHead ?? head } } } };
-  const core = { notice: message => state.notices.push(message), setFailed: message => state.failures.push(message) };
+  const core = { summary: { addRaw: text => ({ write: async () => record('summary', { text }) }) },
+    notice: message => state.notices.push(message), setFailed: message => state.failures.push(message) };
   if (state.metadataResult !== 'success') return state;
   for (const runScript of runners) {
     try {
@@ -585,4 +586,33 @@ test('unknown lock formats, node additions/removals, versions, source and unrela
   for (const change of changes) {
     const state = fixture(); change(state); await execute(state); noMerge(state);
   }
+});
+
+test('public callers give a read-only summary on the verified head without editing the PR', async () => {
+  assert(!/: write|pull_request_target/.test(workflows[2]));
+  const state = fixture();
+  state.eventName = 'pull_request';
+  state.dependencies[0].dependencyName = '<a>&package';
+  state.files[0].filename = 'a</pre>';
+  await execute(state);
+  assert.deepEqual(state.failures, []);
+  assert.deepEqual(state.calls.map(call => call.op), ['summary']);
+  const report = state.calls[0].text;
+  assert(report.includes('&lt;a&gt;&amp;package'));
+  assert(report.includes('a&lt;/pre&gt;'));
+  assert(report.includes(head));
+  assert(report.includes('/pull/17/checks'));
+});
+
+test('public summaries skip stale or unrelated heads and reject unverified commits', async () => {
+  for (const change of [{ eventHead: base }, { owner: 'other' }, { repo: 'SumRead' }]) {
+    const state = await execute({ ...fixture(), eventName: 'pull_request', ...change });
+    assert.deepEqual(state.calls, []);
+  }
+  const state = fixture();
+  state.eventName = 'pull_request';
+  state.commits[0].commit.verification.verified = false;
+  await execute(state);
+  assert.match(state.failures[0], /signed/);
+  assert.deepEqual(state.calls, []);
 });
