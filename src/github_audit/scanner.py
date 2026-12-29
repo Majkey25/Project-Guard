@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime
 
 from github_audit.config import Settings
@@ -29,35 +29,89 @@ def scan_all(
     project_items_by_number: Mapping[int, list[ProjectItem]] | None = None,
 ) -> list[AuditResult]:
     """Reuse only items captured during this operation with the same client and settings."""
+    return _scan_boards(
+        client, settings, discoveries, searched_items, project_items_by_number, combined_only=False
+    )
+
+
+def scan_combined(
+    client: GitHubClient,
+    settings: Settings,
+    discoveries: list[DiscoveryResult],
+    searched_items: list[GitHubContent],
+    *,
+    project_items_by_number: Mapping[int, list[ProjectItem]] | None,
+) -> AuditResult:
+    """Scan for a single report without building duplicate off-board findings."""
+    audits = _scan_boards(
+        client, settings, discoveries, searched_items, project_items_by_number, combined_only=True
+    )
+    return combine_audits(audits)
+
+
+def _scan_boards(
+    client: GitHubClient,
+    settings: Settings,
+    discoveries: list[DiscoveryResult],
+    searched_items: list[GitHubContent] | None,
+    project_items_by_number: Mapping[int, list[ProjectItem]] | None,
+    *,
+    combined_only: bool,
+) -> list[AuditResult]:
     if not discoveries:
         return []
     if searched_items is None:
         searched_items = _search_items(client, settings, discoveries[0].repositories)
     items_by_number = dict(project_items_by_number or {})
-    known_project_content_ids: set[str] | None = None
+    board_content_ids: set[str] | None = None
     if settings.require_project_item and len(discoveries) > 1:
         for discovery in discoveries:
             if discovery.project_number not in items_by_number:
                 items_by_number[discovery.project_number] = fetch_project_items(
                     client, settings.github_org, discovery.project_number
                 )
-        known_project_content_ids = {
+
+        board_content_ids = {
             item.content_id
             for discovery in discoveries
             for item in items_by_number[discovery.project_number]
             if item.content_id is not None
         }
+    later_search = searched_items
+    if combined_only and searched_items and len(discoveries) > 1:
+        # Items on no board get identical checks everywhere. The first board wins
+        # every tie and already supplies their coverage, even without a finding.
+        if board_content_ids is not None:
+            later_search = [item for item in searched_items if item.id in board_content_ids]
+        elif all(d.project_number in items_by_number for d in discoveries):
+            later_search = _search_hits_on_boards(
+                searched_items, (items_by_number[d.project_number] for d in discoveries)
+            )
     return [
         scan(
             client,
             settings,
             discovery,
-            searched_items,
+            searched_items if index == 0 else later_search,
             project_items=items_by_number.get(discovery.project_number),
-            known_project_content_ids=known_project_content_ids,
+            known_project_content_ids=board_content_ids,
         )
-        for discovery in discoveries
+        for index, discovery in enumerate(discoveries)
     ]
+
+
+def _search_hits_on_boards(
+    searched_items: list[GitHubContent], boards: Iterable[list[ProjectItem]]
+) -> list[GitHubContent]:
+    # Optional membership needs only the search IDs, even when boards are much larger.
+    off_board_ids = {item.id for item in searched_items}
+    for items in boards:
+        for item in items:
+            if item.content_id is not None:
+                off_board_ids.discard(item.content_id)
+        if not off_board_ids:
+            return searched_items
+    return [item for item in searched_items if item.id not in off_board_ids]
 
 
 def scan(
