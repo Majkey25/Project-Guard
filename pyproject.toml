@@ -28,7 +28,7 @@ dev = [
     "pyright",
     "pytest",
     "ruff",
-    "ty==1.0.0",
+    "ty==1.5.0",
 ]
 
 [build-system]
